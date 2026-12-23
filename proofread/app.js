@@ -2,6 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
+const APP_VERSION = "v6";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 
@@ -1332,6 +1333,7 @@ function bindEvents() {
     state.dismissedDoneFor = b ? b.book : "__closed__";
     $("done-banner").hidden = true;
   };
+  $("update-app-btn").onclick = updateApp;
   $("clear-pack-btn").onclick = async () => {
     if (!confirm("端末内に保存されているパックと編集履歴をすべて消去しますか？")) return;
     await dbClear();
@@ -1353,13 +1355,53 @@ function bindEvents() {
 }
 
 // ---------------- 初期化 & Service Worker ----------------
-async function registerSW() {
-  if (!("serviceWorker" in navigator)) return;
+let swReg = null;
+let swReloading = false;
+
+async function updateApp() {
+  if (state.dirtyEdit) {
+    showToast("未保存の入力があります。保存してから更新してください。", true);
+    return;
+  }
+  if (navigator.onLine === false) {
+    showToast("オフラインのため更新できません。オンライン時に実行してください。", true);
+    return;
+  }
+  const btn = $("update-app-btn");
+  btn.disabled = true;
+  btn.textContent = "確認中…";
   try {
-    await navigator.serviceWorker.register("./sw.js");
-    $("pwa-status").textContent = "オフライン起動キャッシュ有効";
+    const probe = await fetch("./sw.js", { cache: "no-store" });
+    if (!probe.ok) throw new Error(`HTTP ${probe.status}`);
+    if (swReg) {
+      await swReg.update().catch(() => {});
+    }
+    if ("caches" in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter(k => k.startsWith("proofread-mobile-")).map(k => caches.delete(k)));
+    }
+    showToast("最新UIを読み込みます…");
+    setTimeout(() => location.reload(), 200);
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "アプリを更新";
+    showToast("更新確認に失敗しました（端末内データは保持されています）: " + err.message, true);
+  }
+}
+
+async function registerSW() {
+  $("app-version").textContent = `アプリ版: ${APP_VERSION}（端末内のパック・編集データは更新後も保持されます）`;
+  if (!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (swReloading || state.dirtyEdit) return;
+    swReloading = true;
+    location.reload();
+  });
+  try {
+    swReg = await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
+    $("pwa-status").textContent = `オフライン起動キャッシュ有効 (${APP_VERSION})`;
   } catch {
-    $("pwa-status").textContent = "HTTPSで開くとホーム画面追加・オフライン起動が有効になります";
+    $("pwa-status").textContent = `HTTPSで開くとホーム画面追加・オフライン起動が有効になります (${APP_VERSION})`;
   }
 }
 
