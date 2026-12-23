@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#00695c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="原典照合">
+<title>原典照合モバイル</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icon.svg">
+<link rel="stylesheet" href="./style.css">
+<script defer src="./app.js"></script>
+</head>
+<body>
+<div id="app" class="app">
+  <!-- トップバー -->
+  <header class="topbar">
+    <button id="menu-btn" type="button" class="icon-btn" aria-label="メニューを開く">
+      ☰<span id="unsaved-dot" class="badge-dot" hidden>0</span>
+    </button>
+    <div id="unit-head" class="unit-head" role="button" tabindex="0" aria-label="問題一覧を開く">
+      <div class="unit-title-row">
+        <span id="status-dot" class="status-dot" data-state="未確認"></span>
+        <strong id="unit-title">原典照合モバイル</strong>
+        <span id="unit-warn" class="warn-chip" hidden>⚠</span>
+      </div>
+      <div id="unit-sub" class="unit-sub">パック未読込</div>
+    </div>
+    <button id="layout-btn" type="button" class="mode-btn" title="表示切替">上下</button>
+  </header>
+
+  <!-- 通知バー -->
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <!-- パック未読込時のウェルカム画面 -->
+  <section id="welcome" class="welcome">
+    <div class="welcome-card">
+      <div class="welcome-mark">✓</div>
+      <h1>原典照合モバイル</h1>
+      <p>PCで書き出した持ち出しパック（<code>.json</code>）を読み込むと、端末内に保存して完全オフラインで照合できます。</p>
+      <label class="primary-btn file-btn">
+        持ち出しパックを読み込む
+        <input id="pack-input-welcome" type="file" accept=".json,application/json" hidden>
+      </label>
+      <p class="welcome-note">
+        ・この画面自体にはデータを含みません。<br>
+        ・読み込んだパックと編集内容は端末内（IndexedDB）のみに保存されます。<br>
+        ・作業後は「結果を書き出す」から iCloud Drive 等へ保存してPCへ取り込んでください。
+      </p>
+      <div id="pwa-status" class="pwa-status"></div>
+    </div>
+  </section>
+
+  <!-- メインワークスペース（上下2分割） -->
+  <main id="workspace" class="workspace" hidden>
+    <!-- 上ペイン：原資料画像 -->
+    <section id="pane-image" class="pane pane-image" aria-label="原資料">
+      <div class="img-controls">
+        <span id="page-label" class="img-meta"></span>
+        <span class="grow"></span>
+        <button id="full-btn" type="button" class="mini-btn" hidden>全体</button>
+        <button id="zoom-out" type="button" class="mini-btn" aria-label="縮小">−</button>
+        <button id="zoom-reset" type="button" class="mini-btn">100%</button>
+        <button id="zoom-in" type="button" class="mini-btn" aria-label="拡大">＋</button>
+      </div>
+      <div id="pages" class="pages-scroll"></div>
+    </section>
+
+    <!-- 比率調整スプリッター -->
+    <div id="splitter" class="splitter" role="separator" aria-orientation="horizontal" aria-label="表示比率を調整">
+      <span class="splitter-grip"></span>
+    </div>
+
+    <!-- 下ペイン：転記原稿＋タグ＋メモ -->
+    <section id="pane-text" class="pane pane-text" aria-label="転記原稿">
+      <div id="text-toolbar" class="text-toolbar">
+        <span id="kind-pill" class="kind-pill">問題</span>
+        <span id="warn-pills" class="pill-row"></span>
+        <span class="grow"></span>
+        <button id="unwrap-btn" type="button" class="mini-btn" title="折り返し改行を結合">結合</button>
+        <button id="edit-btn" type="button" class="mini-btn accent">編集</button>
+      </div>
+
+      <div id="sheet" class="sheet">
+        <div id="preview" class="preview"></div>
+
+        <div id="editor" class="editor" hidden>
+          <div class="editor-tools">
+            <button type="button" class="mini-btn" data-insert="ruby">ルビ ｜《》</button>
+            <button type="button" class="mini-btn" data-insert="underline">下線 【】</button>
+            <button type="button" class="mini-btn" data-insert="figure">〔図版〕</button>
+            <button type="button" class="mini-btn" data-insert="unclear">〔判読保留〕</button>
+            <button id="reset-body" type="button" class="mini-btn danger-text" hidden>戻す</button>
+          </div>
+          <textarea id="body" rows="6" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+          <div id="diff" class="diff" hidden>
+            <div class="diff-label">変更箇所（保存前 → 編集後）</div>
+            <pre id="diff-before"></pre>
+            <pre id="diff-after"></pre>
+          </div>
+        </div>
+
+        <!-- 判定タグ＆メモ欄 -->
+        <div class="meta-box">
+          <div id="tag-group" class="tag-group" role="group" aria-label="判定タグ">
+            <button type="button" class="tag-btn tag-req" data-tag="図版必須" aria-pressed="false">図版必須</button>
+            <button type="button" class="tag-btn tag-opt" data-tag="図版不要" aria-pressed="false">図版不要</button>
+            <button type="button" class="tag-btn tag-excl" data-tag="非設問除外" aria-pressed="false">非設問除外</button>
+          </div>
+          <div class="note-row">
+            <input id="note" type="text" placeholder="メモ（保留・修正要は理由必須）">
+            <button id="save-draft-btn" type="button" class="mini-btn">下書き</button>
+          </div>
+          <div class="tpl-row">
+            <button type="button" class="tpl-btn" data-tpl="PCで修正">PCで修正</button>
+            <button type="button" class="tpl-btn" data-tpl="原本誤植ママ">原本誤植ママ</button>
+            <button type="button" class="tpl-btn" data-tpl="原本表記ママ">原本表記ママ</button>
+            <button type="button" class="tpl-btn" data-tpl="表形式選択肢をテキスト展開">表形式展開</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 下部固定アクションバー（親指操作） -->
+  <footer id="actionbar" class="actionbar" hidden>
+    <button id="prev-btn" type="button" class="nav-btn" aria-label="前の問">◀</button>
+    <button id="hold-btn" type="button" class="state-btn hold" data-state="保留">保留</button>
+    <button id="fix-btn" type="button" class="state-btn fix" data-state="修正要">修正要</button>
+    <button id="ok-btn" type="button" class="primary-btn ok-btn" data-state="照合済み">照合済み →</button>
+    <button id="next-btn" type="button" class="nav-btn" aria-label="次の問">▶</button>
+  </footer>
+</div>
+
+<!-- メニュー・冊子・問題ジャンプドロワー -->
+<dialog id="drawer" class="drawer">
+  <div class="drawer-head">
+    <h2>メニュー・同期</h2>
+    <button id="close-drawer" type="button" class="mini-btn">閉じる</button>
+  </div>
+  <div class="drawer-body">
+    <div class="drawer-section">
+      <h3>結果の書き出し（iCloud Drive等へ保存）</h3>
+      <div id="sync-summary" class="sync-summary">変更なし</div>
+      <button id="export-btn" type="button" class="primary-btn full-w">結果JSONを書き出す</button>
+      <div id="last-export" class="sub-info"></div>
+    </div>
+
+    <div class="drawer-section">
+      <h3>冊子切替</h3>
+      <div id="book-list" class="book-list"></div>
+    </div>
+
+    <div class="drawer-section">
+      <h3>絞り込み・問題ジャンプ</h3>
+      <div class="filter-row">
+        <select id="filter" aria-label="状態で絞り込み">
+          <option value="すべて">すべて</option>
+          <option value="未確認">未確認</option>
+          <option value="警告あり">⚠ 警告あり</option>
+          <option value="保留">保留</option>
+          <option value="修正要">修正要</option>
+          <option value="照合済み">照合済み</option>
+        </select>
+        <button id="next-pending-btn" type="button" class="mini-btn">次の未照合へ</button>
+        <button id="next-warn-btn" type="button" class="mini-btn warn-mini" hidden>⚠ 次の警告</button>
+      </div>
+      <div id="unit-grid" class="unit-grid"></div>
+    </div>
+
+    <div class="drawer-section">
+      <h3>確認ガイド（要点）</h3>
+      <ul class="mini-guide">
+        <li><strong>図版注記あり</strong>：図なし不可→<code>図版必須</code>／挿絵のみ→<code>図版不要</code> を付けて照合済みへ</li>
+        <li><strong>オレンジ帯</strong>：選択肢の継続行。改行ズレなら「結合」、解説混入なら「編集」で削除</li>
+        <li><strong>グレー帯</strong>：自動除去対象のため原稿に残したままでOK</li>
+        <li><strong>スマホで大変な修正</strong>：<code>PCで修正</code> を付けて「保留」か「修正要」で飛ばす</li>
+      </ul>
+    </div>
+
+    <div class="drawer-section">
+      <h3>パック管理</h3>
+      <div class="pack-actions">
+        <label class="mini-btn file-inline">
+          別のパックを読込
+          <input id="pack-input-drawer" type="file" accept=".json,application/json" hidden>
+        </label>
+        <button id="clear-pack-btn" type="button" class="mini-btn danger-text">端末内データを消去</button>
+      </div>
+      <div id="pack-meta" class="sub-info"></div>
+    </div>
+  </div>
+</dialog>
+</body>
+</html>

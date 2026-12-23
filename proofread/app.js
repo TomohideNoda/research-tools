@@ -1,0 +1,1153 @@
+"use strict";
+
+const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
+const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
+const DB_NAME = "proofread-mobile-v1";
+const DB_VERSION = 1;
+
+const CHOICE_RE = /^- ([^\s　]+)[　 ]+(.+)$/;
+const IMAGE_CHOICE_RE = /^[①②③④⑤⑥⑦⑧⑨⑩](?:[\s　]+[①②③④⑤⑥⑦⑧⑨⑩])+$/;
+const FIGURE_NOTE_RE = /^〔図版[^〕]*〕$/;
+const TAG_RE = /^(?:図版必須|図版不要|非設問除外|\[media:required\]|\[media:optional\]|\[exclude\]|テキスト単独不可|テキスト単独可|設問外)(?:[：:\s　]+)?/;
+
+const $ = id => document.getElementById(id);
+
+const state = {
+  pack: null,
+  edits: {},       // { [bookId]: { [unitId]: { body, status, note, edited_at } } }
+  bookId: null,
+  unitId: null,
+  full: false,
+  scale: 100,
+  layout: "split", // "split" | "image" | "text"
+  splitPct: 45,
+  filter: "すべて",
+  lastExportAt: null,
+  lastExportCount: 0,
+  dirtyEdit: false
+};
+
+// ---------------- IndexedDB ----------------
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("kv")) {
+        db.createObjectStore("kv");
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function dbGet(key) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("kv", "readonly");
+    const req = tx.objectStore("kv").get(key);
+    req.onsuccess = () => resolve(req.result ?? null);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function dbSet(key, value) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("kv", "readwrite");
+    tx.objectStore("kv").put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+async function dbClear() {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("kv", "readwrite");
+    tx.objectStore("kv").clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// ---------------- ユーティリティ ----------------
+let toastTimer = null;
+function showToast(msg, isError = false) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.toggle("is-error", isError);
+  el.hidden = !msg;
+  clearTimeout(toastTimer);
+  if (msg && !isError) {
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+  }
+}
+
+function nowIso() {
+  const d = new Date();
+  const pad = n => String(n).padStart(2, "0");
+  const tz = -d.getTimezoneOffset();
+  const sign = tz >= 0 ? "+" : "-";
+  const hh = pad(Math.floor(Math.abs(tz) / 60));
+  const mm = pad(Math.abs(tz) % 60);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${hh}:${mm}`;
+}
+
+function labelOf(u) {
+  return (u.title || u.id).split("　[PDF ")[0];
+}
+
+function currentBook() {
+  if (!state.pack) return null;
+  return state.pack.books.find(b => b.book === state.bookId) || state.pack.books[0] || null;
+}
+
+function getEffectiveUnit(bookObj, baseUnit) {
+  const ed = state.edits[bookObj.book]?.[baseUnit.id];
+  const merged = ed
+    ? { ...baseUnit, body: ed.body, status: ed.status, note: ed.note, edited_at: ed.edited_at }
+    : { ...baseUnit };
+  const inspected = inspectUnitWarnings(merged, !!bookObj.strip_trailing_explanation);
+  merged.warnings = inspected.warnings;
+  merged.media_tag = inspected.media_tag;
+  return merged;
+}
+
+function currentBaseUnit() {
+  const b = currentBook();
+  if (!b) return null;
+  return b.units.find(u => u.id === state.unitId) || b.units[0] || null;
+}
+
+function currentEffectiveUnit() {
+  const b = currentBook();
+  const u = currentBaseUnit();
+  if (!b || !u) return null;
+  return getEffectiveUnit(b, u);
+}
+
+function detectNoteTag(note) {
+  const s = (note || "").trim();
+  if (/非設問除外|\[exclude\]|設問外/.test(s)) return "非設問除外";
+  if (/図版必須|\[media:required\]|テキスト単独不可/.test(s)) return "図版必須";
+  if (/図版不要|\[media:optional\]|テキスト単独可/.test(s)) return "図版不要";
+  return null;
+}
+
+function inspectUnitWarnings(unit, stripExp) {
+  const tag = detectNoteTag(unit.note);
+  const media_tag = tag === "非設問除外" ? "excluded" : tag === "図版必須" ? "required" : tag === "図版不要" ? "optional" : null;
+  if (unit.kind !== "question") return { warnings: [], media_tag };
+
+  const choices = [];
+  let inChoices = false;
+  let hasImageChoices = false;
+  const textLines = [];
+  for (const line of unit.body.split("\n")) {
+    if (FIGURE_NOTE_RE.test(line.trim())) continue;
+    const m = CHOICE_RE.exec(line);
+    if (m) {
+      inChoices = true;
+      choices.push({ label: m[1].trim(), text: m[2].trim() });
+    } else if (inChoices && choices.length && line.trim()) {
+      if (!stripExp) choices[choices.length - 1].text += "\n" + line.trim();
+    } else if (!inChoices) {
+      textLines.push(line);
+    }
+  }
+  if (!choices.length) {
+    for (const line of textLines) {
+      if (IMAGE_CHOICE_RE.test(line.trim())) {
+        hasImageChoices = true;
+        break;
+      }
+    }
+  }
+  const warnings = [];
+  if (hasImageChoices) {
+    warnings.push({ code: "image_choices", label: "図版選択肢" });
+  } else if (unit.body.includes("〔図版") && !media_tag) {
+    warnings.push({ code: "figure_unmarked", label: "図版未判定" });
+  }
+  if (choices.some(c => c.text.includes("解説") || c.text.includes("正解") || c.text.includes("\n"))) {
+    warnings.push({ code: "choice_mix", label: "選択肢混入疑い" });
+  }
+  if (!hasImageChoices && choices.length !== 4 && media_tag !== "excluded") {
+    warnings.push({ code: "choice_count", label: `${choices.length}択` });
+  }
+  return { warnings, media_tag };
+}
+
+function validateBeforeSave(body, note, status, kind) {
+  if (!body.trim() || body !== body.replace(/^\n+|\n+$/g, "")) {
+    throw new Error("本文が空か、先頭・末尾に空行があります。");
+  }
+  if (body.includes("\r") || note.includes("\r") || note.includes("\n")) {
+    throw new Error("本文・メモに不正な改行が含まれています。");
+  }
+  if (note === "＿＿") {
+    throw new Error("メモに「＿＿」単独は指定できません。");
+  }
+  if (/^(?:#{1,3} |<!--|> (?:原典照合|メモ))/m.test(body)) {
+    throw new Error("見出し・目印・確認記録は本文に含められません。");
+  }
+  const plain = body
+    .replace(/\\[\\｜《》【】]/g, "字")
+    .replace(/｜[^｜《》【】\n]+《[^｜《》【】\n]+》/g, "字")
+    .replace(/【[^【】\n]+】/g, "字");
+  if (/[｜《》【】]/.test(plain)) {
+    throw new Error("ルビや下線の記号に過不足があります。記号自体は直前に \\ を付けます。");
+  }
+  if (kind === "key") {
+    const lines = body.split("\n");
+    const cells = lines.map(l => l.slice(1, -1).split("|"));
+    if (
+      lines.length < 3 ||
+      cells[0].length < 2 ||
+      lines.some(l => !/^\|.+\|$/.test(l)) ||
+      cells.some(r => r.length !== cells[0].length) ||
+      cells[1].some(v => !/^:?-{3,}:?$/.test(v.trim()))
+    ) {
+      throw new Error("解答表の行・列数・区切り行（|---|---|）を確認してください。");
+    }
+  }
+  if ((status === "保留" || status === "修正要") && !note.trim()) {
+    throw new Error("保留・修正要にはメモ欄へ理由を入力してください。");
+  }
+}
+
+// ---------------- 折り返し結合 ----------------
+function joinLinePair(prev, next) {
+  return /[A-Za-z0-9]$/.test(prev) && /^[A-Za-z0-9]/.test(next)
+    ? prev + " " + next
+    : prev + next;
+}
+function isStructuralLine(line) {
+  if (/^　/.test(line)) return true;
+  const s = line.trim();
+  if (!s) return true;
+  if (CHOICE_RE.test(line)) return true;
+  if (/^\|/.test(s) || /^〔/.test(s)) return true;
+  if (/^[-*+・●◆■□▶▷※]/.test(s)) return true;
+  if (IMAGE_CHOICE_RE.test(s)) return true;
+  if (/^(?:正解|解説|解答|【|《|＜)/.test(s)) return true;
+  return false;
+}
+function unwrapLines(body, stripExp) {
+  const out = [];
+  let inChoices = false;
+  let lastWasChoice = false;
+  for (const rawLine of body.split("\n")) {
+    const line = rawLine.trimEnd();
+    if (!line.trim()) {
+      out.push("");
+      lastWasChoice = false;
+      continue;
+    }
+    if (CHOICE_RE.test(line)) {
+      inChoices = true;
+      lastWasChoice = true;
+      out.push(line);
+      continue;
+    }
+    if (inChoices) {
+      if (!stripExp && lastWasChoice && !isStructuralLine(line) && out.length) {
+        out[out.length - 1] = joinLinePair(out[out.length - 1], line.trim());
+      } else {
+        out.push(line);
+        lastWasChoice = false;
+      }
+      continue;
+    }
+    if (out.length && out[out.length - 1] !== "" && !isStructuralLine(line) && !isStructuralLine(out[out.length - 1])) {
+      out[out.length - 1] = joinLinePair(out[out.length - 1], line.trim());
+    } else {
+      out.push(line);
+    }
+  }
+  return out.join("\n");
+}
+
+// ---------------- プレビュー描画 ----------------
+function inline(node, text) {
+  const parts = /\\([\\｜《》【】])|｜([^｜《》【】\n]+)《([^｜《》【】\n]+)》|【((?:\\.|[^【】\n])+)】/gu;
+  let offset = 0;
+  for (const m of text.matchAll(parts)) {
+    node.append(text.slice(offset, m.index));
+    if (m[1]) {
+      node.append(m[1]);
+    } else if (m[2]) {
+      const ruby = document.createElement("ruby");
+      const rt = document.createElement("rt");
+      rt.textContent = m[3];
+      ruby.append(m[2], rt);
+      node.append(ruby);
+    } else {
+      const u = document.createElement("u");
+      inline(u, m[4]);
+      node.append(u);
+    }
+    offset = m.index + m[0].length;
+  }
+  node.append(text.slice(offset));
+}
+
+function renderPreview(text, unitObj, stripExp) {
+  const root = $("preview");
+  root.replaceChildren();
+  if (unitObj.kind === "key") {
+    const table = document.createElement("table");
+    text.split("\n").forEach((line, i) => {
+      if (i === 1 && /^\|[-: |]+\|$/.test(line)) return;
+      const tr = table.insertRow();
+      for (const val of line.replace(/^\||\|$/g, "").split("|")) {
+        const cell = document.createElement(i ? "td" : "th");
+        inline(cell, val.trim());
+        tr.append(cell);
+      }
+    });
+    root.append(table);
+    return;
+  }
+
+  let para = [];
+  let choiceList = null;
+  let lastChoiceBody = null;
+  let seenChoices = false;
+
+  const flushPara = () => {
+    if (!para.length) return;
+    const p = document.createElement("p");
+    inline(p, para.join("\n"));
+    root.append(p);
+    para = [];
+  };
+  const appendAutoStrip = (tagText, bodyText, container) => {
+    const box = document.createElement("div");
+    box.className = "auto-strip";
+    const tag = document.createElement("span");
+    tag.className = "auto-strip-tag";
+    tag.textContent = tagText;
+    const content = document.createElement("span");
+    inline(content, bodyText);
+    box.append(tag, " ", content);
+    container.append(box);
+  };
+
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (unitObj.kind === "question" && FIGURE_NOTE_RE.test(trimmed)) {
+      flushPara();
+      choiceList = null;
+      lastChoiceBody = null;
+      appendAutoStrip("自動除去", trimmed, root);
+      continue;
+    }
+    const m = CHOICE_RE.exec(line);
+    if (m) {
+      flushPara();
+      seenChoices = true;
+      if (!choiceList) {
+        choiceList = document.createElement("div");
+        choiceList.className = "choice-list";
+        root.append(choiceList);
+      }
+      const item = document.createElement("div");
+      item.className = "choice-item";
+      const lbl = document.createElement("span");
+      lbl.className = "choice-label";
+      lbl.textContent = m[1];
+      const body = document.createElement("div");
+      body.className = "choice-body";
+      inline(body, m[2]);
+      item.append(lbl, body);
+      choiceList.append(item);
+      lastChoiceBody = body;
+    } else if (!trimmed) {
+      flushPara();
+      choiceList = null;
+      lastChoiceBody = null;
+    } else if (seenChoices && stripExp) {
+      flushPara();
+      appendAutoStrip("自動除去（解説・後続）", trimmed, lastChoiceBody || root);
+    } else if (lastChoiceBody) {
+      const extra = document.createElement("div");
+      extra.className = "choice-cont";
+      inline(extra, "↳ 継続行: " + trimmed);
+      lastChoiceBody.append(extra);
+    } else {
+      para.push(line);
+    }
+  }
+  flushPara();
+}
+
+function renderDiff(baseBody, draftBody) {
+  const changed = baseBody !== draftBody;
+  $("diff").hidden = !changed;
+  $("reset-body").hidden = !changed;
+  if (!changed) return;
+  const a = Array.from(baseBody);
+  const b = Array.from(draftBody);
+  let left = 0, right = 0;
+  while (left < Math.min(a.length, b.length) && a[left] === b[left]) left++;
+  while (right < Math.min(a.length, b.length) - left && a[a.length - right - 1] === b[b.length - right - 1]) right++;
+  const paint = (node, chars) => {
+    const mark = document.createElement("mark");
+    mark.textContent = chars.slice(left, chars.length - right).join("") || "∅";
+    node.replaceChildren(chars.slice(0, left).join(""), mark, chars.slice(chars.length - right).join(""));
+  };
+  paint($("diff-before"), a);
+  paint($("diff-after"), b);
+}
+
+// ---------------- 画像表示 ----------------
+function applyZoom(val) {
+  state.scale = Math.max(60, Math.min(300, val));
+  $("zoom-reset").textContent = state.scale + "%";
+  for (const img of $("pages").querySelectorAll("img")) {
+    img.style.width = state.scale + "%";
+  }
+}
+
+function renderImages(bookObj, unitObj) {
+  const box = $("pages");
+  box.replaceChildren();
+  const hasCrop = !!(unitObj.crop_image && bookObj.images[unitObj.crop_image]);
+  const pageKeys = (unitObj.page_images || []).filter(k => !!bookObj.images[k]);
+  const canToggle = hasCrop && pageKeys.length > 0;
+  if (!hasCrop) state.full = true;
+  if (!pageKeys.length) state.full = false;
+
+  $("full-btn").hidden = !canToggle;
+  $("full-btn").textContent = state.full ? "該当箇所" : "全体";
+  $("page-label").textContent = `PDF p.${unitObj.page}` + (state.full ? " (全体)" : " (抜粋)");
+
+  const keys = state.full ? pageKeys : (hasCrop ? [unitObj.crop_image] : pageKeys);
+  const mime = state.pack.image_mime || "image/webp";
+
+  if (!keys.length) {
+    const msg = document.createElement("div");
+    msg.className = "pages-empty";
+    msg.textContent = "この設問の紙面画像がパックに含まれていません。";
+    box.append(msg);
+    return;
+  }
+
+  for (const k of keys) {
+    const img = document.createElement("img");
+    img.alt = `原資料 ${unitObj.page}ページ`;
+    img.src = `data:${mime};base64,${bookObj.images[k]}`;
+    img.style.width = state.scale + "%";
+    let lastTap = 0;
+    img.addEventListener("click", () => {
+      const now = Date.now();
+      if (now - lastTap < 320) {
+        applyZoom(state.scale > 120 ? 100 : 175);
+      }
+      lastTap = now;
+    });
+    box.append(img);
+  }
+  box.scrollTo(0, 0);
+}
+
+// ---------------- 画面全体の更新 ----------------
+function visibleUnits(bookObj) {
+  const list = bookObj.units.map(u => getEffectiveUnit(bookObj, u));
+  if (state.filter === "すべて") return list;
+  if (state.filter === "警告あり") return list.filter(u => u.warnings.length > 0);
+  return list.filter(u => u.status === state.filter);
+}
+
+function countAllEdits() {
+  let n = 0;
+  for (const map of Object.values(state.edits)) {
+    n += Object.keys(map).length;
+  }
+  return n;
+}
+
+function countUnexportedEdits() {
+  let n = 0;
+  for (const map of Object.values(state.edits)) {
+    for (const ed of Object.values(map)) {
+      if (!state.lastExportAt || (ed.edited_at && ed.edited_at > state.lastExportAt)) {
+        n++;
+      }
+    }
+  }
+  return n;
+}
+
+function updateTopBadge() {
+  const dot = $("unsaved-dot");
+  const unexported = countUnexportedEdits();
+  dot.hidden = unexported === 0;
+  dot.textContent = unexported > 99 ? "99+" : String(unexported);
+}
+
+function renderLiveMeta() {
+  const b = currentBook();
+  const u = currentEffectiveUnit();
+  if (!b || !u) return;
+
+  const draftBody = $("body").value;
+  const draftNote = $("note").value;
+  const liveUnit = { ...u, body: draftBody, note: draftNote };
+  const inspected = inspectUnitWarnings(liveUnit, !!b.strip_trailing_explanation);
+  const liveTag = detectNoteTag(draftNote);
+  const needsFigureTag = u.kind === "question" && draftBody.includes("〔図版") && !liveTag;
+
+  renderPreview(draftBody, u, !!b.strip_trailing_explanation);
+  renderDiff(u.body, draftBody);
+
+  $("sheet").classList.toggle("needs-figure-tag", needsFigureTag);
+  $("tag-group").classList.toggle("needs-figure-tag", needsFigureTag);
+  $("ok-btn").classList.toggle("needs-figure-tag", needsFigureTag);
+
+  document.querySelectorAll("[data-tag]").forEach(btn => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.tag === liveTag));
+  });
+
+  const pills = $("warn-pills");
+  pills.replaceChildren();
+  const tagMap = {
+    "図版必須": ["pill pill-req", "図版必須"],
+    "図版不要": ["pill pill-opt", "図版不要"],
+    "非設問除外": ["pill pill-excl", "非設問除外"]
+  };
+  if (liveTag && tagMap[liveTag]) {
+    const sp = document.createElement("span");
+    sp.className = tagMap[liveTag][0];
+    sp.textContent = tagMap[liveTag][1];
+    pills.append(sp);
+  }
+  for (const w of inspected.warnings) {
+    if (w.code === "figure_unmarked" && liveTag) continue;
+    if (w.code === "choice_count" && liveTag === "非設問除外") continue;
+    const sp = document.createElement("span");
+    sp.className = "pill pill-warn";
+    sp.textContent = "⚠ " + w.label;
+    pills.append(sp);
+  }
+  $("unit-warn").hidden = inspected.warnings.length === 0;
+
+  const liveStatus = draftBody !== u.body ? "未確認" : u.status;
+  $("workspace").dataset.status = liveStatus;
+  $("status-dot").dataset.state = liveStatus;
+  state.dirtyEdit = draftBody !== u.body || draftNote !== u.note;
+}
+
+function renderCurrentUnit(resetScroll = true) {
+  const b = currentBook();
+  const u = currentEffectiveUnit();
+  if (!b || !u) {
+    $("welcome").hidden = false;
+    $("workspace").hidden = true;
+    $("actionbar").hidden = true;
+    $("unit-title").textContent = "原典照合モバイル";
+    $("unit-sub").textContent = "パック未読込";
+    $("unit-warn").hidden = true;
+    updateTopBadge();
+    return;
+  }
+
+  $("welcome").hidden = true;
+  $("workspace").hidden = false;
+  $("actionbar").hidden = false;
+
+  const idx = b.units.findIndex(x => x.id === u.id);
+  const allUnits = b.units.map(x => getEffectiveUnit(b, x));
+  const verifiedCount = allUnits.filter(x => x.status === "照合済み").length;
+
+  $("unit-title").textContent = labelOf(u);
+  $("unit-sub").textContent = `${b.short_label} · ${idx + 1}/${b.units.length} (済 ${verifiedCount})`;
+
+  const kindLabels = { question: "問題", context: "共通文", key: "解答表" };
+  $("kind-pill").dataset.kind = u.kind;
+  $("kind-pill").textContent = kindLabels[u.kind] || u.kind;
+  $("workspace").dataset.kind = u.kind;
+  $("unwrap-btn").disabled = u.kind === "key";
+
+  $("body").value = u.body;
+  $("note").value = u.note;
+  $("editor").hidden = true;
+  $("edit-btn").textContent = "編集";
+
+  state.full = !u.crop;
+  renderImages(b, u);
+  renderLiveMeta();
+
+  const vis = visibleUnits(b);
+  const vIdx = vis.findIndex(x => x.id === u.id);
+  $("prev-btn").disabled = !vis.length || vIdx === 0;
+  $("next-btn").disabled = !vis.length || vIdx === vis.length - 1;
+
+  if (resetScroll) $("sheet").scrollTo(0, 0);
+  updateTopBadge();
+  saveMeta();
+}
+
+function renderDrawer() {
+  if (!state.pack) return;
+  const totalEdits = countAllEdits();
+  const editedBooks = Object.keys(state.edits).filter(k => Object.keys(state.edits[k] || {}).length > 0).length;
+  $("sync-summary").textContent = totalEdits
+    ? `変更済み：${editedBooks}冊 / 合計 ${totalEdits}件`
+    : "まだ変更はありません";
+  $("export-btn").disabled = totalEdits === 0;
+  $("last-export").textContent = state.lastExportAt
+    ? `前回の書き出し：${state.lastExportAt.replace("T", " ").slice(0, 19)}`
+    : "未書き出し";
+
+  const bookList = $("book-list");
+  bookList.replaceChildren();
+  for (const b of state.pack.books) {
+    const eff = b.units.map(u => getEffectiveUnit(b, u));
+    const ver = eff.filter(u => u.status === "照合済み").length;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "book-btn";
+    btn.setAttribute("aria-current", String(b.book === state.bookId));
+    const title = document.createElement("span");
+    title.textContent = b.short_label || b.title;
+    const prog = document.createElement("span");
+    prog.className = "book-prog";
+    prog.textContent = `${ver}/${eff.length}`;
+    btn.append(title, prog);
+    btn.onclick = () => {
+      if (b.book !== state.bookId && confirmLeaveDirty()) {
+        state.bookId = b.book;
+        const firstUnv = b.units.find(x => getEffectiveUnit(b, x).status !== "照合済み") || b.units[0];
+        state.unitId = firstUnv?.id || null;
+        renderCurrentUnit();
+        renderDrawer();
+      }
+      $("drawer").close();
+    };
+    bookList.append(btn);
+  }
+
+  const b = currentBook();
+  const grid = $("unit-grid");
+  grid.replaceChildren();
+  if (b) {
+    $("filter").value = state.filter;
+    const allEff = b.units.map(u => getEffectiveUnit(b, u));
+    const hasAnyWarn = allEff.some(u => u.warnings.length > 0);
+    $("next-warn-btn").hidden = !hasAnyWarn;
+
+    const list = visibleUnits(b);
+    for (const u of list) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "u-chip" + (u.warnings.length ? " has-warn" : "");
+      chip.dataset.state = u.status;
+      chip.setAttribute("aria-current", String(u.id === state.unitId));
+      chip.textContent = labelOf(u) + (u.warnings.length ? " ⚠" : "");
+      chip.onclick = () => {
+        if (u.id !== state.unitId && confirmLeaveDirty()) {
+          state.unitId = u.id;
+          renderCurrentUnit();
+        }
+        $("drawer").close();
+      };
+      grid.append(chip);
+    }
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "sub-info";
+      empty.textContent = "該当する設問がありません";
+      grid.append(empty);
+    }
+  }
+  $("pack-meta").textContent = `パックID: ${state.pack.pack_id} / 書き出し: ${(state.pack.exported_at || "").replace("T", " ").slice(0, 19)}`;
+}
+
+// ---------------- 保存・移動・書き出し ----------------
+function confirmLeaveDirty() {
+  if (!state.dirtyEdit) return true;
+  return confirm("編集内容が未保存です。保存せず移動しますか？");
+}
+
+async function saveMeta() {
+  try {
+    await dbSet("meta", {
+      bookId: state.bookId,
+      unitId: state.unitId,
+      layout: state.layout,
+      splitPct: state.splitPct,
+      scale: state.scale,
+      lastExportAt: state.lastExportAt,
+      lastExportCount: state.lastExportCount
+    });
+  } catch {}
+}
+
+async function commitUnit(newStatus, advance = false) {
+  const b = currentBook();
+  const base = currentBaseUnit();
+  if (!b || !base) return;
+  const body = $("body").value;
+  const note = $("note").value;
+
+  try {
+    validateBeforeSave(body, note, newStatus, base.kind);
+  } catch (err) {
+    showToast(err.message, true);
+    if ((newStatus === "保留" || newStatus === "修正要") && !note.trim()) {
+      $("note").focus();
+      $("note").scrollIntoView({ block: "center" });
+    }
+    return;
+  }
+
+  if (!state.edits[b.book]) state.edits[b.book] = {};
+  if (body === base.body && newStatus === base.status && note === base.note) {
+    delete state.edits[b.book][base.id];
+  } else {
+    state.edits[b.book][base.id] = {
+      body,
+      status: newStatus,
+      note,
+      edited_at: nowIso()
+    };
+  }
+  await dbSet("edits", state.edits);
+  state.dirtyEdit = false;
+
+  const msg = `${labelOf(base)}：${newStatus}で保存`;
+  if (advance) {
+    const idx = b.units.findIndex(x => x.id === base.id);
+    const ordered = b.units.slice(idx + 1).concat(b.units.slice(0, idx));
+    const nextUnv = ordered.find(x => getEffectiveUnit(b, x).status !== "照合済み");
+    if (nextUnv) {
+      state.unitId = nextUnv.id;
+      renderCurrentUnit();
+      showToast(msg);
+    } else {
+      renderCurrentUnit(false);
+      showToast(`${msg}（この冊子は全件照合済み！）`);
+    }
+  } else {
+    renderCurrentUnit(false);
+    showToast(msg);
+  }
+}
+
+function stepUnit(delta) {
+  const b = currentBook();
+  if (!b) return;
+  const list = visibleUnits(b);
+  if (!list.length) return;
+  const idx = list.findIndex(x => x.id === state.unitId);
+  let target;
+  if (idx === -1) target = delta > 0 ? list[0] : list[list.length - 1];
+  else target = list[idx + delta];
+  if (target && target.id !== state.unitId && confirmLeaveDirty()) {
+    state.unitId = target.id;
+    renderCurrentUnit();
+  }
+}
+
+function jumpNextPending() {
+  const b = currentBook();
+  if (!b) return;
+  const idx = b.units.findIndex(x => x.id === state.unitId);
+  const ordered = b.units.slice(idx + 1).concat(b.units.slice(0, idx));
+  const next = ordered.find(x => getEffectiveUnit(b, x).status !== "照合済み");
+  if (!next) {
+    showToast("ほかに未照合の設問はありません");
+    return;
+  }
+  if (confirmLeaveDirty()) {
+    state.filter = "すべて";
+    state.unitId = next.id;
+    renderCurrentUnit();
+  }
+}
+
+function jumpNextWarn() {
+  const b = currentBook();
+  if (!b) return;
+  const idx = b.units.findIndex(x => x.id === state.unitId);
+  const ordered = b.units.slice(idx + 1).concat(b.units.slice(0, idx));
+  const next = ordered.find(x => getEffectiveUnit(b, x).warnings.length > 0);
+  if (!next) {
+    showToast("ほかに警告のある設問はありません");
+    return;
+  }
+  if (confirmLeaveDirty()) {
+    state.unitId = next.id;
+    renderCurrentUnit();
+  }
+}
+
+function buildResultPayload() {
+  const books = {};
+  for (const b of state.pack.books) {
+    const map = state.edits[b.book] || {};
+    const edits = [];
+    for (const base of b.units) {
+      const ed = map[base.id];
+      if (!ed) continue;
+      if (ed.body === base.body && ed.status === base.status && ed.note === base.note) continue;
+      edits.push({
+        id: base.id,
+        base_body: base.body,
+        base_status: base.status,
+        base_note: base.note,
+        body: ed.body,
+        status: ed.status,
+        note: ed.note,
+        edited_at: ed.edited_at
+      });
+    }
+    if (edits.length) {
+      books[b.book] = {
+        base_version: b.version,
+        base_sources: b.sources,
+        edits
+      };
+    }
+  }
+  return {
+    schema: RESULT_SCHEMA,
+    pack_id: state.pack.pack_id,
+    exported_at: nowIso(),
+    device: "mobile-pwa",
+    books
+  };
+}
+
+async function exportResults() {
+  if (!state.pack) return;
+  const payload = buildResultPayload();
+  const total = Object.values(payload.books).reduce((s, b) => s + b.edits.length, 0);
+  if (!total) {
+    showToast("書き出す変更がありません", true);
+    return;
+  }
+  const stamp = nowIso().replace(/[-:]/g, "").slice(0, 15);
+  const filename = `proofread_result_${stamp}.json`;
+  const text = JSON.stringify(payload, null, 2);
+  const blob = new Blob([text], { type: "application/json" });
+  const file = new File([blob], filename, { type: "application/json" });
+
+  let shared = false;
+  if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: filename });
+      shared = true;
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+  }
+  if (!shared) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  state.lastExportAt = payload.exported_at;
+  state.lastExportCount = countAllEdits();
+  await saveMeta();
+  updateTopBadge();
+  renderDrawer();
+  showToast(`結果JSON（${total}件）を書き出しました`);
+}
+
+async function loadPackFile(file) {
+  if (!file) return;
+  if (state.pack && countUnexportedEdits() > 0) {
+    if (!confirm("未書き出しの編集があります。新しいパックを読み込むと現在の作業は置き換わります。続けますか？")) {
+      return;
+    }
+  }
+  try {
+    const text = await file.text();
+    const pack = JSON.parse(text);
+    if (!pack || pack.schema !== PACK_SCHEMA || !Array.isArray(pack.books) || !pack.books.length) {
+      throw new Error("持ち出しパックの形式が一致しません。");
+    }
+    state.pack = pack;
+    state.edits = {};
+    state.lastExportAt = null;
+    state.lastExportCount = 0;
+    state.bookId = pack.books[0].book;
+    const firstUnv = pack.books[0].units.find(u => u.status !== "照合済み") || pack.books[0].units[0];
+    state.unitId = firstUnv?.id || null;
+    state.filter = "すべて";
+
+    await dbSet("pack", state.pack);
+    await dbSet("edits", state.edits);
+    await saveMeta();
+    if ($("drawer").open) $("drawer").close();
+    renderCurrentUnit();
+    showToast(`パックを読み込みました（${pack.books.length}冊）`);
+  } catch (err) {
+    showToast("パック読込失敗: " + err.message, true);
+  }
+}
+
+// ---------------- レイアウト・スプリッター ----------------
+function applyLayout() {
+  const ws = $("workspace");
+  ws.dataset.layout = state.layout;
+  ws.style.setProperty("--split", state.splitPct + "%");
+  const labels = { split: "上下", image: "紙面", text: "原稿" };
+  $("layout-btn").textContent = labels[state.layout] || "上下";
+}
+
+function setupSplitter() {
+  const sp = $("splitter");
+  let dragging = false;
+  let lastTap = 0;
+
+  sp.addEventListener("pointerdown", e => {
+    const now = Date.now();
+    if (now - lastTap < 300) {
+      state.splitPct = 45;
+      applyLayout();
+      saveMeta();
+      lastTap = 0;
+      return;
+    }
+    lastTap = now;
+    dragging = true;
+    sp.setPointerCapture(e.pointerId);
+  });
+  sp.addEventListener("pointermove", e => {
+    if (!dragging) return;
+    const rect = $("workspace").getBoundingClientRect();
+    const isRow = getComputedStyle($("workspace")).flexDirection === "row";
+    const ratio = isRow
+      ? ((e.clientX - rect.left) / rect.width) * 100
+      : ((e.clientY - rect.top) / rect.height) * 100;
+    state.splitPct = Math.max(20, Math.min(80, Math.round(ratio)));
+    $("workspace").style.setProperty("--split", state.splitPct + "%");
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    saveMeta();
+  };
+  sp.addEventListener("pointerup", endDrag);
+  sp.addEventListener("pointercancel", endDrag);
+}
+
+// ---------------- イベント結線 ----------------
+function insertMarkup(kind) {
+  const el = $("body");
+  const start = el.selectionStart ?? el.value.length;
+  const end = el.selectionEnd ?? el.value.length;
+  const sel = el.value.slice(start, end);
+  let text, cur;
+  if (kind === "ruby") {
+    text = `｜${sel}《》`;
+    cur = start + 1 + sel.length + (sel ? 1 : 0);
+  } else if (kind === "underline") {
+    text = `【${sel}】`;
+    cur = start + 1 + sel.length;
+  } else if (kind === "figure") {
+    text = "〔図版〕";
+    cur = start + text.length;
+  } else {
+    text = "〔判読保留〕";
+    cur = start + text.length;
+  }
+  el.setRangeText(text, start, end, "end");
+  el.focus();
+  el.setSelectionRange(cur, cur);
+  renderLiveMeta();
+}
+
+function toggleTag(tag) {
+  const raw = $("note").value.trim();
+  const active = detectNoteTag(raw);
+  const rest = raw.replace(TAG_RE, "").trim();
+  $("note").value = active === tag ? rest : (rest ? `${tag}：${rest}` : tag);
+  renderLiveMeta();
+}
+
+function appendTemplate(tpl) {
+  const cur = $("note").value.trim();
+  if (!cur.includes(tpl)) {
+    $("note").value = cur ? `${cur}／${tpl}` : tpl;
+    renderLiveMeta();
+  }
+  $("note").focus();
+}
+
+function bindEvents() {
+  $("pack-input-welcome").addEventListener("change", e => {
+    loadPackFile(e.target.files[0]);
+    e.target.value = "";
+  });
+  $("pack-input-drawer").addEventListener("change", e => {
+    loadPackFile(e.target.files[0]);
+    e.target.value = "";
+  });
+
+  $("menu-btn").onclick = () => {
+    if (!state.pack) return;
+    renderDrawer();
+    $("drawer").showModal();
+  };
+  $("unit-head").onclick = () => {
+    if (!state.pack) return;
+    renderDrawer();
+    $("drawer").showModal();
+  };
+  $("close-drawer").onclick = () => $("drawer").close();
+  $("drawer").addEventListener("click", e => {
+    if (e.target === $("drawer")) $("drawer").close();
+  });
+
+  $("layout-btn").onclick = () => {
+    const order = ["split", "image", "text"];
+    state.layout = order[(order.indexOf(state.layout) + 1) % order.length];
+    applyLayout();
+    saveMeta();
+  };
+
+  $("full-btn").onclick = () => {
+    const b = currentBook();
+    const u = currentEffectiveUnit();
+    if (!b || !u) return;
+    state.full = !state.full;
+    renderImages(b, u);
+  };
+  $("zoom-in").onclick = () => applyZoom(state.scale + 25);
+  $("zoom-out").onclick = () => applyZoom(state.scale - 25);
+  $("zoom-reset").onclick = () => applyZoom(100);
+
+  $("edit-btn").onclick = () => {
+    const open = $("editor").hidden;
+    $("editor").hidden = !open;
+    $("edit-btn").textContent = open ? "閉じる" : "編集";
+    if (open) {
+      $("body").focus();
+      $("editor").scrollIntoView({ block: "nearest" });
+    }
+  };
+  $("unwrap-btn").onclick = () => {
+    const b = currentBook();
+    const u = currentEffectiveUnit();
+    if (!b || !u || u.kind === "key") return;
+    const before = $("body").value;
+    const after = unwrapLines(before, !!b.strip_trailing_explanation);
+    if (after === before) {
+      showToast("結合できる折り返し改行はありません");
+      return;
+    }
+    $("body").value = after;
+    renderLiveMeta();
+    showToast("折り返し改行を結合しました");
+  };
+  $("reset-body").onclick = () => {
+    const u = currentEffectiveUnit();
+    if (!u) return;
+    $("body").value = u.body;
+    renderLiveMeta();
+  };
+
+  $("body").addEventListener("input", renderLiveMeta);
+  $("note").addEventListener("input", renderLiveMeta);
+
+  document.querySelectorAll("[data-insert]").forEach(btn => {
+    btn.onclick = () => insertMarkup(btn.dataset.insert);
+  });
+  document.querySelectorAll("[data-tag]").forEach(btn => {
+    btn.onclick = () => toggleTag(btn.dataset.tag);
+  });
+  document.querySelectorAll("[data-tpl]").forEach(btn => {
+    btn.onclick = () => appendTemplate(btn.dataset.tpl);
+  });
+
+  $("save-draft-btn").onclick = () => commitUnit("未確認", false);
+  $("hold-btn").onclick = () => commitUnit("保留", false);
+  $("fix-btn").onclick = () => commitUnit("修正要", false);
+  $("ok-btn").onclick = () => commitUnit("照合済み", true);
+  $("prev-btn").onclick = () => stepUnit(-1);
+  $("next-btn").onclick = () => stepUnit(1);
+
+  $("filter").onchange = () => {
+    state.filter = $("filter").value;
+    renderDrawer();
+    const b = currentBook();
+    if (b) {
+      const vis = visibleUnits(b);
+      const vIdx = vis.findIndex(x => x.id === state.unitId);
+      $("prev-btn").disabled = !vis.length || vIdx === 0;
+      $("next-btn").disabled = !vis.length || vIdx === vis.length - 1;
+    }
+  };
+  $("next-pending-btn").onclick = () => {
+    $("drawer").close();
+    jumpNextPending();
+  };
+  $("next-warn-btn").onclick = () => {
+    $("drawer").close();
+    jumpNextWarn();
+  };
+  $("export-btn").onclick = exportResults;
+  $("clear-pack-btn").onclick = async () => {
+    if (!confirm("端末内に保存されているパックと編集履歴をすべて消去しますか？")) return;
+    await dbClear();
+    state.pack = null;
+    state.edits = {};
+    state.bookId = null;
+    state.unitId = null;
+    state.lastExportAt = null;
+    state.lastExportCount = 0;
+    $("drawer").close();
+    renderCurrentUnit();
+    showToast("端末内データを消去しました");
+  };
+
+  setupSplitter();
+}
+
+// ---------------- 初期化 & Service Worker ----------------
+async function registerSW() {
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    await navigator.serviceWorker.register("./sw.js");
+    $("pwa-status").textContent = "オフライン起動キャッシュ有効";
+  } catch {
+    $("pwa-status").textContent = "HTTPSで開くとホーム画面追加・オフライン起動が有効になります";
+  }
+}
+
+async function init() {
+  bindEvents();
+  registerSW();
+  try {
+    const [pack, edits, meta] = await Promise.all([dbGet("pack"), dbGet("edits"), dbGet("meta")]);
+    if (meta) {
+      state.bookId = meta.bookId || null;
+      state.unitId = meta.unitId || null;
+      state.layout = meta.layout || "split";
+      state.splitPct = meta.splitPct || 45;
+      state.scale = meta.scale || 100;
+      state.lastExportAt = meta.lastExportAt || null;
+      state.lastExportCount = meta.lastExportCount || 0;
+    }
+    if (pack && pack.schema === PACK_SCHEMA) {
+      state.pack = pack;
+      state.edits = edits || {};
+    }
+  } catch (err) {
+    showToast("保存データの復元に失敗しました: " + err.message, true);
+  }
+  applyLayout();
+  renderCurrentUnit();
+}
+
+init();
