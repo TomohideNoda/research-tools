@@ -76,12 +76,21 @@ async function dbClear() {
 let toastTimer = null;
 function showToast(msg, isError = false) {
   const el = $("toast");
+  clearTimeout(toastTimer);
+  if (!msg) {
+    el.classList.remove("is-open");
+    el.setAttribute("aria-hidden", "true");
+    return;
+  }
   el.textContent = msg;
   el.classList.toggle("is-error", isError);
-  el.hidden = !msg;
-  clearTimeout(toastTimer);
-  if (msg && !isError) {
-    toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+  el.classList.add("is-open");
+  el.setAttribute("aria-hidden", "false");
+  if (!isError) {
+    toastTimer = setTimeout(() => {
+      el.classList.remove("is-open");
+      el.setAttribute("aria-hidden", "true");
+    }, 1800);
   }
 }
 
@@ -596,6 +605,7 @@ function renderCurrentUnit(resetScroll = true) {
     $("unit-title").textContent = "原典照合モバイル";
     $("unit-sub").textContent = "パック未読込";
     $("unit-warn").hidden = true;
+    $("top-prog-fill").style.width = "0%";
     updateTopBadge();
     return;
   }
@@ -607,6 +617,8 @@ function renderCurrentUnit(resetScroll = true) {
   const idx = b.units.findIndex(x => x.id === u.id);
   const allUnits = b.units.map(x => getEffectiveUnit(b, x));
   const verifiedCount = allUnits.filter(x => x.status === "照合済み").length;
+  const pct = b.units.length ? Math.round((verifiedCount / b.units.length) * 100) : 0;
+  $("top-prog-fill").style.width = pct + "%";
 
   $("unit-title").textContent = labelOf(u);
   $("unit-sub").textContent = `${b.short_label} · ${idx + 1}/${b.units.length} (済 ${verifiedCount})`;
@@ -1201,6 +1213,7 @@ function appendTemplate(tpl) {
 }
 
 function bindEvents() {
+  $("toast").onclick = () => showToast("");
   $("pack-input-welcome").addEventListener("change", e => {
     loadPackFile(e.target.files[0]);
     e.target.value = "";

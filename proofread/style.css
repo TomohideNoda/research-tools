@@ -45,10 +45,21 @@ button:disabled{opacity:.42;cursor:default}
   display:flex;
   align-items:center;
   gap:8px;
-  padding:calc(6px + env(safe-area-inset-top)) 10px 6px;
+  padding:calc(16px + env(safe-area-inset-top)) 10px 8px;
   background:#fff;
-  border-bottom:1px solid var(--line);
-  min-height:48px;
+  min-height:52px;
+}
+.top-prog{
+  flex:none;
+  height:3px;
+  background:#e2ecea;
+  overflow:hidden;
+}
+.top-prog-fill{
+  height:100%;
+  width:0;
+  background:#07845c;
+  transition:width .2s ease;
 }
 .icon-btn{
   position:relative;
@@ -128,19 +139,47 @@ button:disabled{opacity:.42;cursor:default}
   background:#f4f8f7;
 }
 
-/* トースト */
+/* トースト（フロー外に浮かせて画面の上下移動をゼロにする） */
 .toast{
-  flex:none;
-  padding:7px 12px;
-  font-size:13px;
-  background:#e6f5ef;
-  color:#004f46;
-  border-bottom:1px solid #b5ded3;
+  position:fixed;
+  left:50%;
+  bottom:calc(64px + env(safe-area-inset-bottom));
+  z-index:40;
+  max-width:min(92vw,420px);
+  padding:7px 14px;
+  border-radius:999px;
+  font-size:12.5px;
+  font-weight:600;
+  line-height:1.4;
+  text-align:center;
+  background:rgba(0,79,70,.92);
+  color:#fff;
+  box-shadow:0 4px 14px rgba(10,34,38,.22);
+  backdrop-filter:blur(6px);
+  -webkit-backdrop-filter:blur(6px);
+  pointer-events:none;
+  visibility:hidden;
+  opacity:0;
+  transform:translate(-50%,8px);
+  transition:opacity .16s ease,transform .16s ease,visibility .16s ease;
+}
+.toast.is-open{
+  visibility:visible;
+  opacity:1;
+  transform:translate(-50%,0);
 }
 .toast.is-error{
-  background:#fde9e4;
-  color:#8c2212;
-  border-bottom-color:#e4a396;
+  top:calc(66px + env(safe-area-inset-top));
+  bottom:auto;
+  border-radius:10px;
+  background:rgba(155,44,26,.95);
+  color:#fff;
+  pointer-events:auto;
+  cursor:pointer;
+  transform:translate(-50%,-8px);
+}
+.toast.is-error.is-open{
+  transform:translate(-50%,0);
 }
 
 /* ウェルカム画面 */

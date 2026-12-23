@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#00695c">
+<meta name="theme-color" content="#ffffff">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -32,9 +32,10 @@
     </div>
     <button id="layout-btn" type="button" class="mode-btn" title="表示切替">上下</button>
   </header>
+  <div class="top-prog" aria-hidden="true"><div id="top-prog-fill" class="top-prog-fill"></div></div>
 
-  <!-- 通知バー -->
-  <div id="toast" class="toast" role="status" hidden></div>
+  <!-- 通知バー（フローティング表示でレイアウト移動なし） -->
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-hidden="true"></div>
 
   <!-- パック未読込時のウェルカム画面 -->
   <section id="welcome" class="welcome">
