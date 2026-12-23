@@ -49,18 +49,57 @@ button:disabled{opacity:.42;cursor:default}
   background:#fff;
   min-height:52px;
 }
+/* 設問等分セグメント進捗マップ */
 .top-prog{
   flex:none;
-  height:3px;
-  background:#e2ecea;
-  overflow:hidden;
+  display:flex;
+  align-items:stretch;
+  gap:1px;
+  height:10px;
+  padding:2px 4px;
+  background:#edf2f1;
+  border-bottom:1px solid var(--line);
+  cursor:pointer;
 }
-.top-prog-fill{
-  height:100%;
-  width:0;
-  background:#07845c;
-  transition:width .2s ease;
+.top-prog.is-dense{
+  gap:0;
+  padding:2px 2px;
 }
+.top-prog-seg{
+  flex:1 1 0;
+  min-width:1px;
+  border-radius:1.5px;
+  background:#cfdadb;
+  position:relative;
+}
+.top-prog-seg.is-verified{background:#129472}
+.top-prog-seg.is-verified-warn{
+  background:linear-gradient(to bottom,#f97316 0 42%,#129472 42% 100%);
+}
+.top-prog-seg.is-warn{background:#f97316}
+.top-prog-seg.is-hold{background:#facc15}
+.top-prog-seg.is-fix{background:#dc3b2d}
+.top-prog-seg.is-current{
+  z-index:2;
+  transform:scaleY(1.45);
+  box-shadow:0 0 0 1.25px #1a343a;
+  border-radius:2px;
+}
+.seg-legend{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  margin-top:8px;
+  font-size:11px;
+  color:var(--muted);
+}
+.leg-item{display:inline-flex;align-items:center;gap:4px}
+.leg-dot{display:inline-block;width:10px;height:6px;border-radius:2px}
+.leg-ok{background:#129472}
+.leg-unv{background:#cfdadb}
+.leg-warn{background:#f97316}
+.leg-hold{background:#facc15}
+.leg-fix{background:#dc3b2d}
 .icon-btn{
   position:relative;
   flex:none;

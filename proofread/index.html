@@ -32,7 +32,7 @@
     </div>
     <button id="layout-btn" type="button" class="mode-btn" title="表示切替">上下</button>
   </header>
-  <div class="top-prog" aria-hidden="true"><div id="top-prog-fill" class="top-prog-fill"></div></div>
+  <div id="top-prog" class="top-prog" role="button" tabindex="0" aria-label="設問ごとの進捗マップ（タップで一覧を開く）"></div>
 
   <!-- 通知バー（フローティング表示でレイアウト移動なし） -->
   <div id="toast" class="toast" role="status" aria-live="polite" aria-hidden="true"></div>
@@ -159,6 +159,13 @@
       <div id="pack-note-pill" class="pack-note-pill" hidden></div>
       <div class="prog-track"><div id="pack-prog-fill" class="prog-fill"></div></div>
       <div id="pack-prog-chips" class="prog-chips"></div>
+      <div class="seg-legend" aria-label="上部バーの凡例">
+        <span class="leg-item"><i class="leg-dot leg-ok"></i>済</span>
+        <span class="leg-item"><i class="leg-dot leg-unv"></i>未</span>
+        <span class="leg-item"><i class="leg-dot leg-warn"></i>⚠警告</span>
+        <span class="leg-item"><i class="leg-dot leg-hold"></i>保留</span>
+        <span class="leg-item"><i class="leg-dot leg-fix"></i>修正要</span>
+      </div>
     </div>
 
     <div class="drawer-section">

@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v6";
+const APP_VERSION = "v7";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 
@@ -596,6 +596,35 @@ function renderLiveMeta() {
   state.dirtyEdit = draftBody !== u.body || draftNote !== u.note;
 }
 
+function renderTopProgressMap(bookObj, allUnits, activeId) {
+  const bar = $("top-prog");
+  bar.replaceChildren();
+  if (!bookObj || !allUnits || !allUnits.length) {
+    bar.classList.remove("is-dense");
+    return;
+  }
+  bar.classList.toggle("is-dense", allUnits.length > 75);
+  const frag = document.createDocumentFragment();
+  for (const u of allUnits) {
+    const seg = document.createElement("span");
+    let cls = "top-prog-seg";
+    const hasWarn = !!(u.warnings && u.warnings.length);
+    if (u.status === "修正要") {
+      cls += " is-fix";
+    } else if (u.status === "保留") {
+      cls += " is-hold";
+    } else if (u.status === "照合済み") {
+      cls += hasWarn ? " is-verified-warn" : " is-verified";
+    } else if (hasWarn) {
+      cls += " is-warn";
+    }
+    if (u.id === activeId) cls += " is-current";
+    seg.className = cls;
+    frag.append(seg);
+  }
+  bar.append(frag);
+}
+
 function renderCurrentUnit(resetScroll = true) {
   const b = currentBook();
   const u = currentEffectiveUnit();
@@ -606,7 +635,7 @@ function renderCurrentUnit(resetScroll = true) {
     $("unit-title").textContent = "原典照合モバイル";
     $("unit-sub").textContent = "パック未読込";
     $("unit-warn").hidden = true;
-    $("top-prog-fill").style.width = "0%";
+    renderTopProgressMap(null, [], null);
     updateTopBadge();
     return;
   }
@@ -618,8 +647,7 @@ function renderCurrentUnit(resetScroll = true) {
   const idx = b.units.findIndex(x => x.id === u.id);
   const allUnits = b.units.map(x => getEffectiveUnit(b, x));
   const verifiedCount = allUnits.filter(x => x.status === "照合済み").length;
-  const pct = b.units.length ? Math.round((verifiedCount / b.units.length) * 100) : 0;
-  $("top-prog-fill").style.width = pct + "%";
+  renderTopProgressMap(b, allUnits, u.id);
 
   $("unit-title").textContent = labelOf(u);
   $("unit-sub").textContent = `${b.short_label} · ${idx + 1}/${b.units.length} (済 ${verifiedCount})`;
@@ -1230,6 +1258,11 @@ function bindEvents() {
     $("drawer").showModal();
   };
   $("unit-head").onclick = () => {
+    if (!state.pack) return;
+    renderDrawer();
+    $("drawer").showModal();
+  };
+  $("top-prog").onclick = () => {
     if (!state.pack) return;
     renderDrawer();
     $("drawer").showModal();
