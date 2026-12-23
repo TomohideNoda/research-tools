@@ -1,4 +1,5 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none !important}
 :root{
   --ink:#1a343a;
   --teal:#00695c;
