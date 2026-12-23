@@ -126,6 +126,13 @@
     </section>
   </main>
 
+  <!-- 冊子完了時の書き出し導線バナー -->
+  <div id="done-banner" class="done-banner" role="status" hidden>
+    <span id="done-banner-text" class="done-banner-text"></span>
+    <button id="done-export-btn" type="button" class="mini-btn accent">結果を書き出す</button>
+    <button id="done-close-btn" type="button" class="mini-btn" aria-label="閉じる">✕</button>
+  </div>
+
   <!-- 下部固定アクションバー（親指操作） -->
   <footer id="actionbar" class="actionbar" hidden>
     <button id="prev-btn" type="button" class="nav-btn" aria-label="前の問">◀</button>
@@ -148,15 +155,19 @@
         <h3>パック全体の進捗</h3>
         <span id="pack-prog-text" class="prog-num">0 / 0 (0%)</span>
       </div>
+      <div id="pack-note-pill" class="pack-note-pill" hidden></div>
       <div class="prog-track"><div id="pack-prog-fill" class="prog-fill"></div></div>
       <div id="pack-prog-chips" class="prog-chips"></div>
     </div>
 
     <div class="drawer-section">
-      <h3>結果の書き出し（iCloud Drive等へ保存）</h3>
+      <h3>結果の書き出し（iCloud Drive 等へ保存）</h3>
       <div id="sync-summary" class="sync-summary">変更なし</div>
+      <div id="sync-breakdown" class="prog-chips sync-breakdown"></div>
       <button id="export-btn" type="button" class="primary-btn full-w">結果JSONを書き出す</button>
+      <div class="sub-info">書き出した JSON を <code>results/</code> へ保存し、PC 側「📱 モバイル連携 → 結果取り込み」へドロップして反映します。</div>
       <div id="last-export" class="sub-info"></div>
+      <ul id="export-history" class="export-history" hidden></ul>
     </div>
 
     <div class="drawer-section">

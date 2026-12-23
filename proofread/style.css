@@ -558,7 +558,39 @@ th{background:#f4f8f7}
 .prog-chip.is-hold{background:#fff3d6;color:#8a5200}
 .prog-chip.is-fix{background:#fde9e4;color:#9b2c1a}
 .prog-chip.is-unexp{background:#fde9e4;color:#9b2c1a;font-weight:700}
-.sync-summary{font-size:13px;margin-bottom:8px;color:var(--ink)}
+.sync-summary{font-size:13px;margin-bottom:6px;color:var(--ink)}
+.sync-breakdown{margin-top:0;margin-bottom:10px}
+.pack-note-pill{
+  margin:0 0 8px;
+  padding:5px 9px;
+  border-radius:8px;
+  background:#eef2ff;
+  border:1px solid #c6cff5;
+  color:#2b3a8a;
+  font-size:12px;
+  font-weight:600;
+}
+.export-history{
+  margin:6px 0 0;
+  padding-left:16px;
+  font-size:11px;
+  color:var(--muted);
+  line-height:1.5;
+}
+.done-banner{
+  flex:none;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:7px 10px;
+  background:#e6f6ee;
+  border-top:1px solid #74c0a8;
+  color:#065f46;
+  font-size:12px;
+  font-weight:600;
+}
+.done-banner[hidden]{display:none}
+.done-banner-text{flex:1;min-width:0}
 .full-w{width:100%;padding:11px 14px;font-size:15px}
 .sub-info{font-size:11px;color:var(--muted);margin-top:6px;line-height:1.45}
 

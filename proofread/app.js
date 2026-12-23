@@ -23,7 +23,10 @@ const state = {
   splitPct: 45,
   filter: "すべて",
   lastExportAt: null,
+  lastExportMs: 0,
   lastExportCount: 0,
+  exportHistory: [],
+  dismissedDoneFor: null,
   dirtyEdit: false
 };
 
@@ -468,10 +471,16 @@ function countAllEdits() {
 }
 
 function countUnexportedEdits() {
+  const expMs = state.lastExportMs || (state.lastExportAt ? Date.parse(state.lastExportAt) : 0);
   let n = 0;
   for (const map of Object.values(state.edits)) {
     for (const ed of Object.values(map)) {
-      if (!state.lastExportAt || (ed.edited_at && ed.edited_at > state.lastExportAt)) {
+      if (!state.lastExportAt && !state.lastExportMs) {
+        n++;
+        continue;
+      }
+      const edMs = ed.edited_ms || (ed.edited_at ? Date.parse(ed.edited_at) : 0);
+      if (edMs > expMs || (ed.edited_at && state.lastExportAt && ed.edited_at > state.lastExportAt)) {
         n++;
       }
     }
@@ -479,11 +488,50 @@ function countUnexportedEdits() {
   return n;
 }
 
+function summarizeEditsBreakdown() {
+  const res = { total: 0, verified: 0, hold: 0, fix: 0, draft: 0 };
+  for (const map of Object.values(state.edits)) {
+    for (const ed of Object.values(map)) {
+      res.total++;
+      if (ed.status === "照合済み") res.verified++;
+      else if (ed.status === "保留") res.hold++;
+      else if (ed.status === "修正要") res.fix++;
+      else res.draft++;
+    }
+  }
+  return res;
+}
+
+function renderDoneBanner() {
+  const banner = $("done-banner");
+  const b = currentBook();
+  if (!state.pack || !b) {
+    banner.hidden = true;
+    return;
+  }
+  const unexported = countUnexportedEdits();
+  if (unexported === 0 || state.dismissedDoneFor === b.book) {
+    banner.hidden = true;
+    return;
+  }
+  const bookDone = b.units.every(u => getEffectiveUnit(b, u).status === "照合済み");
+  if (!bookDone) {
+    banner.hidden = true;
+    return;
+  }
+  const packDone = state.pack.books.every(bk => bk.units.every(u => getEffectiveUnit(bk, u).status === "照合済み"));
+  $("done-banner-text").textContent = packDone
+    ? `パック全件を照合済み（未書き出し ${unexported}件）`
+    : `この冊子は全件照合済み（未書き出し ${unexported}件）`;
+  banner.hidden = false;
+}
+
 function updateTopBadge() {
   const dot = $("unsaved-dot");
   const unexported = countUnexportedEdits();
   dot.hidden = unexported === 0;
   dot.textContent = unexported > 99 ? "99+" : String(unexported);
+  renderDoneBanner();
 }
 
 function renderLiveMeta() {
@@ -624,6 +672,15 @@ function renderDrawer() {
   $("pack-prog-text").textContent = `${overall.verified} / ${overall.total} (${overallPct}%)`;
   $("pack-prog-fill").style.width = overallPct + "%";
 
+  const notePill = $("pack-note-pill");
+  const packNote = (state.pack.note || "").trim();
+  if (packNote) {
+    notePill.textContent = `📝 ${packNote}`;
+    notePill.hidden = false;
+  } else {
+    notePill.hidden = true;
+  }
+
   const chips = $("pack-prog-chips");
   chips.replaceChildren();
   const chipSpecs = [
@@ -650,10 +707,42 @@ function renderDrawer() {
   $("sync-summary").textContent = totalEdits
     ? `変更済み：${editedBooks}冊 / 合計 ${totalEdits}件（うち未書き出し ${unexported}件）`
     : "まだ変更はありません";
+
+  const bdBox = $("sync-breakdown");
+  bdBox.replaceChildren();
+  const bd = summarizeEditsBreakdown();
+  const bdSpecs = [
+    [`照合済み ${bd.verified}件`, "", bd.verified > 0],
+    [`保留 ${bd.hold}件（PCで要確認）`, "is-hold", bd.hold > 0],
+    [`修正要 ${bd.fix}件（PCで要確認）`, "is-fix", bd.fix > 0],
+    [`下書き ${bd.draft}件`, "", bd.draft > 0]
+  ];
+  for (const [txt, cls, show] of bdSpecs) {
+    if (!show) continue;
+    const sp = document.createElement("span");
+    sp.className = "prog-chip" + (cls ? " " + cls : "");
+    sp.textContent = txt;
+    bdBox.append(sp);
+  }
+
   $("export-btn").disabled = totalEdits === 0;
   $("last-export").textContent = state.lastExportAt
     ? `前回の書き出し：${state.lastExportAt.replace("T", " ").slice(0, 19)}`
     : "未書き出し";
+  const histEl = $("export-history");
+  histEl.replaceChildren();
+  const hist = Array.isArray(state.exportHistory) ? state.exportHistory : [];
+  if (hist.length) {
+    for (const h of hist.slice(0, 5)) {
+      const li = document.createElement("li");
+      const dt = (h.time || "").replace("T", " ").slice(5, 16);
+      li.textContent = `${dt} · ${h.count}件` + (h.filename ? ` (${h.filename})` : "");
+      histEl.append(li);
+    }
+    histEl.hidden = false;
+  } else {
+    histEl.hidden = true;
+  }
 
   const bookList = $("book-list");
   bookList.replaceChildren();
@@ -739,7 +828,13 @@ function renderDrawer() {
       grid.append(empty);
     }
   }
-  $("pack-meta").textContent = `パックID: ${state.pack.pack_id} / 書き出し: ${(state.pack.exported_at || "").replace("T", " ").slice(0, 19)}`;
+  const metaParts = [
+    `パックID: ${state.pack.pack_id}`,
+    `書き出し: ${(state.pack.exported_at || "").replace("T", " ").slice(0, 19)}`,
+    `冊子: ${state.pack.books.length}冊`
+  ];
+  if (packNote) metaParts.push(`メモ: ${packNote}`);
+  $("pack-meta").textContent = metaParts.join(" / ");
 }
 
 // ---------------- 保存・移動・書き出し ----------------
@@ -757,7 +852,9 @@ async function saveMeta() {
       splitPct: state.splitPct,
       scale: state.scale,
       lastExportAt: state.lastExportAt,
-      lastExportCount: state.lastExportCount
+      lastExportMs: state.lastExportMs,
+      lastExportCount: state.lastExportCount,
+      exportHistory: state.exportHistory
     });
   } catch {}
 }
@@ -788,9 +885,11 @@ async function commitUnit(newStatus, advance = false) {
       body,
       status: newStatus,
       note,
-      edited_at: nowIso()
+      edited_at: nowIso(),
+      edited_ms: Date.now()
     };
   }
+  state.dismissedDoneFor = null;
   await dbSet("edits", state.edits);
   state.dirtyEdit = false;
 
@@ -941,7 +1040,12 @@ async function exportResults() {
   }
 
   state.lastExportAt = payload.exported_at;
+  state.lastExportMs = Date.now();
   state.lastExportCount = countAllEdits();
+  state.exportHistory = [
+    { time: payload.exported_at, count: total, filename },
+    ...(Array.isArray(state.exportHistory) ? state.exportHistory : [])
+  ].slice(0, 5);
   await saveMeta();
   updateTopBadge();
   renderDrawer();
@@ -950,21 +1054,47 @@ async function exportResults() {
 
 async function loadPackFile(file) {
   if (!file) return;
-  if (state.pack && countUnexportedEdits() > 0) {
-    if (!confirm("未書き出しの編集があります。新しいパックを読み込むと現在の作業は置き換わります。続けますか？")) {
-      return;
-    }
-  }
   try {
     const text = await file.text();
     const pack = JSON.parse(text);
     if (!pack || pack.schema !== PACK_SCHEMA || !Array.isArray(pack.books) || !pack.books.length) {
       throw new Error("持ち出しパックの形式が一致しません。");
     }
+    if (state.pack) {
+      const totalEd = countAllEdits();
+      const unexpEd = countUnexportedEdits();
+      const curNote = state.pack.note ? `「${state.pack.note}」` : "";
+      if (pack.pack_id && pack.pack_id === state.pack.pack_id) {
+        if (!confirm(
+          `同じ持ち出しパック（${state.pack.pack_id}${curNote ? " " + curNote : ""}）が既に読み込まれています。\n` +
+          `読み込み直すと端末内の編集（合計 ${totalEd}件 / 未書き出し ${unexpEd}件）がリセットされます。\n\n` +
+          `本当に最初から読み込み直しますか？`
+        )) {
+          return;
+        }
+      } else if (unexpEd > 0) {
+        if (!confirm(
+          `未書き出しの編集が ${unexpEd}件あります。\n` +
+          `新しいパックを読み込むと現在の作業は失われます。書き出さずに置き換えますか？`
+        )) {
+          return;
+        }
+      } else if (totalEd > 0) {
+        if (!confirm(
+          `現在のパック（${state.pack.pack_id}${curNote ? " " + curNote : ""} / 編集 ${totalEd}件）を新しいパックへ置き換えます。\n` +
+          `PC 側へ取り込み済みか確認のうえ続行しますか？`
+        )) {
+          return;
+        }
+      }
+    }
     state.pack = pack;
     state.edits = {};
     state.lastExportAt = null;
+    state.lastExportMs = 0;
     state.lastExportCount = 0;
+    state.exportHistory = [];
+    state.dismissedDoneFor = null;
     state.bookId = pack.books[0].book;
     const firstUnv = pack.books[0].units.find(u => u.status !== "照合済み") || pack.books[0].units[0];
     state.unitId = firstUnv?.id || null;
@@ -975,7 +1105,7 @@ async function loadPackFile(file) {
     await saveMeta();
     if ($("drawer").open) $("drawer").close();
     renderCurrentUnit();
-    showToast(`パックを読み込みました（${pack.books.length}冊）`);
+    showToast(`パックを読み込みました（${pack.books.length}冊` + (pack.note ? `・${pack.note}` : "") + "）");
   } catch (err) {
     showToast("パック読込失敗: " + err.message, true);
   }
@@ -1183,6 +1313,12 @@ function bindEvents() {
     jumpNextWarn();
   };
   $("export-btn").onclick = exportResults;
+  $("done-export-btn").onclick = exportResults;
+  $("done-close-btn").onclick = () => {
+    const b = currentBook();
+    state.dismissedDoneFor = b ? b.book : "__closed__";
+    $("done-banner").hidden = true;
+  };
   $("clear-pack-btn").onclick = async () => {
     if (!confirm("端末内に保存されているパックと編集履歴をすべて消去しますか？")) return;
     await dbClear();
@@ -1191,7 +1327,10 @@ function bindEvents() {
     state.bookId = null;
     state.unitId = null;
     state.lastExportAt = null;
+    state.lastExportMs = 0;
     state.lastExportCount = 0;
+    state.exportHistory = [];
+    state.dismissedDoneFor = null;
     $("drawer").close();
     renderCurrentUnit();
     showToast("端末内データを消去しました");
@@ -1223,7 +1362,9 @@ async function init() {
       state.splitPct = meta.splitPct || 45;
       state.scale = meta.scale || 100;
       state.lastExportAt = meta.lastExportAt || null;
+      state.lastExportMs = meta.lastExportMs || 0;
       state.lastExportCount = meta.lastExportCount || 0;
+      state.exportHistory = Array.isArray(meta.exportHistory) ? meta.exportHistory : [];
     }
     if (pack && pack.schema === PACK_SCHEMA) {
       state.pack = pack;
