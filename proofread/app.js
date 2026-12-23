@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v7";
+const APP_VERSION = "v8";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 
@@ -593,7 +593,10 @@ function renderLiveMeta() {
   const liveStatus = draftBody !== u.body ? "未確認" : u.status;
   $("workspace").dataset.status = liveStatus;
   $("status-dot").dataset.state = liveStatus;
+  const base = currentBaseUnit();
+  const hasStoredEdit = !!(base && state.edits[b.book]?.[base.id]);
   state.dirtyEdit = draftBody !== u.body || draftNote !== u.note;
+  $("discard-unit-btn").hidden = !(state.dirtyEdit || hasStoredEdit);
 }
 
 function renderTopProgressMap(bookObj, allUnits, activeId) {
@@ -1290,6 +1293,27 @@ function bindEvents() {
   $("zoom-out").onclick = () => applyZoom(state.scale - 25);
   $("zoom-reset").onclick = () => applyZoom(100);
 
+  $("discard-unit-btn").onclick = async () => {
+    const b = currentBook();
+    const base = currentBaseUnit();
+    if (!b || !base) return;
+    const hasStored = !!state.edits[b.book]?.[base.id];
+    if (!state.dirtyEdit && !hasStored) return;
+    const msg = hasStored
+      ? `${labelOf(base)} のモバイルでの変更（本文・メモ・状態）を破棄し、パック読込時の状態に戻しますか？`
+      : `${labelOf(base)} の未保存の入力を破棄しますか？`;
+    if (!confirm(msg)) return;
+    if (hasStored) {
+      delete state.edits[b.book][base.id];
+      if (!Object.keys(state.edits[b.book]).length) {
+        delete state.edits[b.book];
+      }
+      await dbSet("edits", state.edits);
+    }
+    state.dirtyEdit = false;
+    renderCurrentUnit(false);
+    showToast(`${labelOf(base)}：変更を破棄しました`);
+  };
   $("edit-btn").onclick = () => {
     const open = $("editor").hidden;
     $("editor").hidden = !open;
