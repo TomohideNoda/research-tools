@@ -144,6 +144,15 @@
   </div>
   <div class="drawer-body">
     <div class="drawer-section">
+      <div class="prog-head">
+        <h3>パック全体の進捗</h3>
+        <span id="pack-prog-text" class="prog-num">0 / 0 (0%)</span>
+      </div>
+      <div class="prog-track"><div id="pack-prog-fill" class="prog-fill"></div></div>
+      <div id="pack-prog-chips" class="prog-chips"></div>
+    </div>
+
+    <div class="drawer-section">
       <h3>結果の書き出し（iCloud Drive等へ保存）</h3>
       <div id="sync-summary" class="sync-summary">変更なし</div>
       <button id="export-btn" type="button" class="primary-btn full-w">結果JSONを書き出す</button>

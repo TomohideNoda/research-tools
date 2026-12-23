@@ -588,12 +588,67 @@ function renderCurrentUnit(resetScroll = true) {
   saveMeta();
 }
 
+function shortToken(label) {
+  let s = (label || "").trim();
+  s = s.replace(/^\d+(?:-解答)?\.\s*/, "");
+  s = s.replace(/[（(][^）)]*[）)]/g, "").trim();
+  s = s.replace(/[\\/:*?"<>|\s]+/g, "");
+  return s.slice(0, 14) || "book";
+}
+
+function summarizeUnits(units) {
+  const s = { total: units.length, verified: 0, unverified: 0, hold: 0, fix: 0, warnings: 0 };
+  for (const u of units) {
+    if (u.status === "照合済み") s.verified++;
+    else if (u.status === "保留") s.hold++;
+    else if (u.status === "修正要") s.fix++;
+    else s.unverified++;
+    if (u.warnings && u.warnings.length) s.warnings++;
+  }
+  return s;
+}
+
 function renderDrawer() {
   if (!state.pack) return;
   const totalEdits = countAllEdits();
+  const unexported = countUnexportedEdits();
   const editedBooks = Object.keys(state.edits).filter(k => Object.keys(state.edits[k] || {}).length > 0).length;
+
+  // パック全体の進捗バー・内訳チップ
+  const allEffUnits = [];
+  for (const b of state.pack.books) {
+    for (const u of b.units) allEffUnits.push(getEffectiveUnit(b, u));
+  }
+  const overall = summarizeUnits(allEffUnits);
+  const overallPct = overall.total ? Math.round((overall.verified / overall.total) * 100) : 0;
+  $("pack-prog-text").textContent = `${overall.verified} / ${overall.total} (${overallPct}%)`;
+  $("pack-prog-fill").style.width = overallPct + "%";
+
+  const chips = $("pack-prog-chips");
+  chips.replaceChildren();
+  const chipSpecs = [
+    [`未確認 ${overall.unverified}`, "", overall.unverified > 0],
+    [`保留 ${overall.hold}`, "is-hold", overall.hold > 0],
+    [`修正要 ${overall.fix}`, "is-fix", overall.fix > 0],
+    [`⚠警告 ${overall.warnings}`, "is-warn", overall.warnings > 0],
+    [`未書き出し ${unexported}件`, "is-unexp", unexported > 0]
+  ];
+  for (const [txt, cls, show] of chipSpecs) {
+    if (!show) continue;
+    const sp = document.createElement("span");
+    sp.className = "prog-chip" + (cls ? " " + cls : "");
+    sp.textContent = txt;
+    chips.append(sp);
+  }
+  if (!chips.childElementCount && overall.total) {
+    const sp = document.createElement("span");
+    sp.className = "prog-chip";
+    sp.textContent = "パック全件照合済み";
+    chips.append(sp);
+  }
+
   $("sync-summary").textContent = totalEdits
-    ? `変更済み：${editedBooks}冊 / 合計 ${totalEdits}件`
+    ? `変更済み：${editedBooks}冊 / 合計 ${totalEdits}件（うち未書き出し ${unexported}件）`
     : "まだ変更はありません";
   $("export-btn").disabled = totalEdits === 0;
   $("last-export").textContent = state.lastExportAt
@@ -604,17 +659,40 @@ function renderDrawer() {
   bookList.replaceChildren();
   for (const b of state.pack.books) {
     const eff = b.units.map(u => getEffectiveUnit(b, u));
-    const ver = eff.filter(u => u.status === "照合済み").length;
+    const st = summarizeUnits(eff);
+    const pct = st.total ? Math.round((st.verified / st.total) * 100) : 0;
+    const edCount = Object.keys(state.edits[b.book] || {}).length;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "book-btn";
     btn.setAttribute("aria-current", String(b.book === state.bookId));
+
+    const top = document.createElement("div");
+    top.className = "book-btn-top";
     const title = document.createElement("span");
     title.textContent = b.short_label || b.title;
     const prog = document.createElement("span");
     prog.className = "book-prog";
-    prog.textContent = `${ver}/${eff.length}`;
-    btn.append(title, prog);
+    prog.textContent = `${st.verified}/${st.total} (${pct}%)`;
+    top.append(title, prog);
+
+    const bar = document.createElement("div");
+    bar.className = "book-btn-bar";
+    const fill = document.createElement("div");
+    fill.className = "book-btn-fill";
+    fill.style.width = pct + "%";
+    bar.append(fill);
+
+    const sub = document.createElement("div");
+    sub.className = "book-btn-sub";
+    const parts = [`未${st.unverified}`];
+    if (st.hold) parts.push(`保${st.hold}`);
+    if (st.fix) parts.push(`修${st.fix}`);
+    if (st.warnings) parts.push(`⚠${st.warnings}`);
+    if (edCount) parts.push(`変更${edCount}`);
+    sub.textContent = parts.join(" · ");
+
+    btn.append(top, bar, sub);
     btn.onclick = () => {
       if (b.book !== state.bookId && confirmLeaveDirty()) {
         state.bookId = b.book;
@@ -828,8 +906,16 @@ async function exportResults() {
     showToast("書き出す変更がありません", true);
     return;
   }
-  const stamp = nowIso().replace(/[-:]/g, "").slice(0, 15);
-  const filename = `proofread_result_${stamp}.json`;
+  const stamp = nowIso().replace(/[-:]/g, "");
+  const datePart = stamp.slice(0, 8) + "_" + stamp.slice(9, 13);
+  const tokens = Object.entries(payload.books).map(([bid, bdata]) => {
+    const meta = state.pack.books.find(x => x.book === bid);
+    return `${shortToken(meta?.short_label || bid)}${bdata.edits.length}`;
+  });
+  const labelPart = tokens.length <= 3
+    ? tokens.join("-")
+    : `${tokens.slice(0, 2).join("-")}-ほか${tokens.length - 2}冊`;
+  const filename = `result_${datePart}_${labelPart}_計${total}件.json`;
   const text = JSON.stringify(payload, null, 2);
   const blob = new Blob([text], { type: "application/json" });
   const file = new File([blob], filename, { type: "application/json" });
