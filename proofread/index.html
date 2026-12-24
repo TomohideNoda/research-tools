@@ -63,12 +63,16 @@
       <div class="img-controls">
         <span id="page-label" class="img-meta"></span>
         <span class="grow"></span>
+        <button id="ruler-btn" type="button" class="mini-btn" aria-pressed="false" title="行ガイド線を表示">定規</button>
         <button id="full-btn" type="button" class="mini-btn" hidden>全体</button>
         <button id="zoom-out" type="button" class="mini-btn" aria-label="縮小">−</button>
         <button id="zoom-reset" type="button" class="mini-btn">100%</button>
         <button id="zoom-in" type="button" class="mini-btn" aria-label="拡大">＋</button>
       </div>
-      <div id="pages" class="pages-scroll"></div>
+      <div class="pages-wrap">
+        <div id="pages" class="pages-scroll"></div>
+        <div id="pdf-ruler" class="pdf-ruler" hidden></div>
+      </div>
     </section>
 
     <!-- 比率調整スプリッター -->
@@ -82,12 +86,16 @@
         <span id="kind-pill" class="kind-pill">問題</span>
         <span id="warn-pills" class="pill-row"></span>
         <span class="grow"></span>
+        <button id="tts-btn" type="button" class="mini-btn" aria-pressed="false" title="音声で読み上げ（目はPDFに固定）">🔊</button>
+        <button id="tts-rate" type="button" class="mini-btn" title="読み上げ速度">1.2x</button>
+        <button id="hl-btn" type="button" class="mini-btn" aria-pressed="false" title="数字・否定語・括弧・異常空白を強調">強調</button>
         <button id="discard-unit-btn" type="button" class="mini-btn danger-text" title="この問のモバイルでの変更をすべて破棄して元に戻す" hidden>変更を破棄</button>
         <button id="unwrap-btn" type="button" class="mini-btn" title="折り返し改行を結合">結合</button>
         <button id="edit-btn" type="button" class="mini-btn accent">編集</button>
       </div>
 
       <div id="sheet" class="sheet">
+        <div id="audit-box" class="audit-box" hidden></div>
         <div id="preview" class="preview"></div>
 
         <div id="editor" class="editor" hidden>
@@ -122,6 +130,9 @@
             <button type="button" class="tpl-btn" data-tpl="原本誤植ママ">原本誤植ママ</button>
             <button type="button" class="tpl-btn" data-tpl="原本表記ママ">原本表記ママ</button>
             <button type="button" class="tpl-btn" data-tpl="表形式選択肢をテキスト展開">表形式展開</button>
+            <button type="button" class="tpl-btn" data-tpl="前問参照相談">前問参照相談</button>
+            <button type="button" class="tpl-btn" data-tpl="表記揺れ相談">表記揺れ相談</button>
+            <button type="button" class="tpl-btn" data-tpl="要相談">要相談</button>
           </div>
         </div>
       </div>

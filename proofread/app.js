@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v8";
+const APP_VERSION = "v9";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 
@@ -10,6 +10,8 @@ const CHOICE_RE = /^- ([^\s　]+)[　 ]+(.+)$/;
 const IMAGE_CHOICE_RE = /^[①②③④⑤⑥⑦⑧⑨⑩](?:[\s　]+[①②③④⑤⑥⑦⑧⑨⑩])+$/;
 const FIGURE_NOTE_RE = /^〔図版[^〕]*〕$/;
 const TAG_RE = /^(?:図版必須|図版不要|非設問除外|\[media:required\]|\[media:optional\]|\[exclude\]|テキスト単独不可|テキスト単独可|設問外)(?:[：:\s　]+)?/;
+const HIGHLIGHT_RE = /(誤っている|正しくない|適切でない|当てはまらない|該当しない|含まれない|ではない|でない|以外|除く|正しいもの|最も適切)|([0-9０-９]+(?:[\.,][0-9０-９]+)?(?:年|月|日|世紀|回|人|m|km|cm|%|％)?)|([「」『』（）()【】])|(　)/gu;
+const TTS_RATES = [1.0, 1.2, 1.4, 0.85];
 
 const $ = id => document.getElementById(id);
 
@@ -28,8 +30,14 @@ const state = {
   lastExportCount: 0,
   exportHistory: [],
   dismissedDoneFor: null,
-  dirtyEdit: false
+  dirtyEdit: false,
+  hlMode: false,
+  rulerMode: false,
+  rulerPct: 38,
+  ttsRate: 1.2
 };
+let ttsActive = false;
+let ttsSeq = 0;
 
 // ---------------- IndexedDB ----------------
 function openDB() {
@@ -187,6 +195,10 @@ function inspectUnitWarnings(unit, stripExp) {
   if (!hasImageChoices && choices.length !== 4 && media_tag !== "excluded") {
     warnings.push({ code: "choice_count", label: `${choices.length}択` });
   }
+  if (unit.audit && unit.audit.level === "warn") {
+    const firstHi = (unit.audit.findings || []).find(f => f.severity === "high");
+    warnings.push({ code: "audit_warn", label: firstHi ? firstHi.label : "第二の目要確認" });
+  }
   return { warnings, media_tag };
 }
 
@@ -280,33 +292,315 @@ function unwrapLines(body, stripExp) {
   return out.join("\n");
 }
 
-// ---------------- プレビュー描画 ----------------
-function inline(node, text) {
+// ---------------- プレビュー描画・第二の目・TTS・視覚補助 ----------------
+function activeDiffInfoOf(unitObj, rawText) {
+  if (!unitObj || rawText !== unitObj.body) return null;
+  const diffs = unitObj.audit?.ocr_diffs || [];
+  const spans = [];
+  const inserts = [];
+  for (const d of diffs) {
+    if (d.severity !== "high") continue;
+    if (typeof d.body_start !== "number" || typeof d.body_end !== "number") continue;
+    if (d.kind === "insert" || d.body_start === d.body_end) {
+      inserts.push({ pos: d.body_start, ocr: d.ocr || "" });
+    } else if (d.body_end > d.body_start) {
+      spans.push({ start: d.body_start, end: d.body_end, ocr: d.ocr || "", kind: d.kind });
+    }
+  }
+  if (!spans.length && !inserts.length) return null;
+  return { spans, inserts, usedInserts: new Set() };
+}
+
+function makeInsBadge(ocrText) {
+  const sp = document.createElement("span");
+  sp.className = "hl-ins";
+  sp.textContent = `+${ocrText}`;
+  return sp;
+}
+
+function appendStyledText(node, text, baseOffset, diffInfo) {
+  if (!text) return;
+  const segStart = typeof baseOffset === "number" ? baseOffset : -1;
+  const segEnd = segStart >= 0 ? segStart + text.length : -1;
+
+  const localSpans = [];
+  const localIns = [];
+  if (diffInfo && segStart >= 0) {
+    for (const sp of diffInfo.spans) {
+      if (sp.end <= segStart || sp.start >= segEnd) continue;
+      localSpans.push([
+        Math.max(0, sp.start - segStart),
+        Math.min(text.length, sp.end - segStart),
+        "hl-diff",
+      ]);
+    }
+    diffInfo.inserts.forEach((ins, idx) => {
+      if (diffInfo.usedInserts.has(idx)) return;
+      if (ins.pos >= segStart && ins.pos <= segEnd) {
+        diffInfo.usedInserts.add(idx);
+        localIns.push({ at: ins.pos - segStart, ocr: ins.ocr });
+      }
+    });
+  }
+
+  if (!state.hlMode && !localSpans.length && !localIns.length) {
+    node.append(text);
+    return;
+  }
+
+  const tokens = [...localSpans];
+  if (state.hlMode) {
+    for (const m of text.matchAll(HIGHLIGHT_RE)) {
+      const cls = m[1] ? "hl-neg" : m[2] ? "hl-num" : m[3] ? "hl-brk" : "hl-ws";
+      tokens.push([m.index, m.index + m[0].length, cls]);
+    }
+  }
+  tokens.sort((a, b) => a[0] - b[0] || (a[2] === "hl-diff" ? -1 : 1));
+  localIns.sort((a, b) => a.at - b.at);
+
+  const emitPlainWithIns = (from, to) => {
+    let cur = from;
+    for (const ins of localIns) {
+      if (ins.at < cur || ins.at > to) continue;
+      if (ins.at > cur) node.append(text.slice(cur, ins.at));
+      node.append(makeInsBadge(ins.ocr));
+      cur = ins.at;
+    }
+    if (cur < to) node.append(text.slice(cur, to));
+  };
+
+  let pos = 0;
+  for (const [start, end, cls] of tokens) {
+    if (start < pos) continue;
+    if (start > pos) emitPlainWithIns(pos, start);
+    for (const ins of localIns) {
+      if (ins.at === start && start === pos) {
+        node.append(makeInsBadge(ins.ocr));
+        ins.at = -1;
+      }
+    }
+    const span = document.createElement("span");
+    span.className = cls;
+    span.textContent = cls === "hl-ws" ? "␣" : text.slice(start, end);
+    node.append(span);
+    pos = end;
+  }
+  emitPlainWithIns(pos, text.length);
+  for (const ins of localIns) {
+    if (ins.at === text.length && pos === text.length) {
+      node.append(makeInsBadge(ins.ocr));
+      ins.at = -1;
+    }
+  }
+}
+
+function inline(node, text, baseOffset = -1, diffInfo = null) {
   const parts = /\\([\\｜《》【】])|｜([^｜《》【】\n]+)《([^｜《》【】\n]+)》|【((?:\\.|[^【】\n])+)】/gu;
   let offset = 0;
+  const hasOff = typeof baseOffset === "number" && baseOffset >= 0;
   for (const m of text.matchAll(parts)) {
-    node.append(text.slice(offset, m.index));
+    appendStyledText(node, text.slice(offset, m.index), hasOff ? baseOffset + offset : -1, diffInfo);
     if (m[1]) {
-      node.append(m[1]);
+      appendStyledText(node, m[1], hasOff ? baseOffset + m.index : -1, diffInfo);
     } else if (m[2]) {
       const ruby = document.createElement("ruby");
       const rt = document.createElement("rt");
       rt.textContent = m[3];
-      ruby.append(m[2], rt);
+      appendStyledText(ruby, m[2], hasOff ? baseOffset + m.index + 1 : -1, diffInfo);
+      ruby.append(rt);
       node.append(ruby);
     } else {
       const u = document.createElement("u");
-      inline(u, m[4]);
+      inline(u, m[4], hasOff ? baseOffset + m.index + 1 : -1, diffInfo);
       node.append(u);
     }
     offset = m.index + m[0].length;
   }
-  node.append(text.slice(offset));
+  appendStyledText(node, text.slice(offset), hasOff ? baseOffset + offset : -1, diffInfo);
+}
+
+function renderAuditBox(unitObj) {
+  const box = $("audit-box");
+  box.replaceChildren();
+  const au = unitObj?.audit;
+  if (!au || (!au.badges?.length && !au.findings?.length)) {
+    box.hidden = true;
+    return;
+  }
+  box.className = "audit-box" + (au.level && au.level !== "none" ? " level-" + au.level : "");
+  const row = document.createElement("div");
+  row.className = "audit-badges";
+  for (const b of (au.badges || [])) {
+    const sp = document.createElement("span");
+    sp.className = "audit-pill is-" + (b.level || "muted");
+    sp.textContent = (b.level === "ok" ? "✓ " : b.level === "warn" ? "⚠ " : "") + b.label;
+    row.append(sp);
+  }
+  if (au.has_ocr && typeof au.ocr_cer === "number") {
+    const sc = document.createElement("span");
+    sc.style.marginLeft = "auto";
+    sc.style.fontSize = "11px";
+    sc.style.color = "var(--muted)";
+    sc.textContent = `一致 ${((1 - Math.min(1, au.ocr_cer)) * 100).toFixed(1)}%`;
+    row.append(sc);
+  }
+  box.append(row);
+
+  const notable = (au.findings || []).filter(f => f.code !== "ocr_diff" || !au.ocr_diffs?.length);
+  if (notable.length) {
+    const ul = document.createElement("ul");
+    ul.className = "audit-findings";
+    for (const f of notable) {
+      const li = document.createElement("li");
+      li.textContent = `${f.label}：${f.detail}`;
+      ul.append(li);
+    }
+    box.append(ul);
+  }
+
+  const diffs = (au.ocr_diffs || []).slice(0, 8);
+  if (diffs.length) {
+    const list = document.createElement("div");
+    list.className = "audit-diffs";
+    for (const d of diffs) {
+      const item = document.createElement("div");
+      item.className = "audit-diff-item" + (d.severity === "low" ? " is-low" : "");
+      const tag = document.createElement("span");
+      if (d.kind === "insert") {
+        tag.className = "audit-diff-tag is-ins";
+        tag.textContent = "欠落疑い";
+        item.append(tag, `${d.before} ⟪OCR: ${d.ocr}⟫ ${d.after}`);
+      } else if (d.kind === "replace") {
+        tag.className = "audit-diff-tag is-rep";
+        tag.textContent = "不一致";
+        item.append(tag, `${d.before} [MD:${d.md} ↔ OCR:${d.ocr}] ${d.after}`);
+      } else {
+        tag.className = "audit-diff-tag is-del";
+        tag.textContent = "余剰疑い";
+        item.append(tag, `${d.before} [MDのみ:${d.md}] ${d.after}`);
+      }
+      list.append(item);
+    }
+    box.append(list);
+  }
+
+  if (au.has_ocr && au.ocr_text) {
+    const det = document.createElement("details");
+    det.className = "audit-ocr-details";
+    const sum = document.createElement("summary");
+    sum.textContent = `第二の目（${au.ocr_engine || "OCR"}）の読み取り全文`;
+    const pre = document.createElement("pre");
+    pre.textContent = au.ocr_text;
+    det.append(sum, pre);
+    box.append(det);
+  }
+  box.hidden = false;
+}
+
+function stopTTS() {
+  ttsSeq++;
+  ttsActive = false;
+  try { window.speechSynthesis?.cancel(); } catch {}
+  document.querySelectorAll(".tts-speaking").forEach(el => el.classList.remove("tts-speaking"));
+  const btn = $("tts-btn");
+  if (btn) {
+    btn.setAttribute("aria-pressed", "false");
+    btn.textContent = "🔊";
+  }
+}
+
+function cleanForSpeech(raw) {
+  return raw
+    .replace(/｜([^｜《》\n]+)《[^｜《》\n]+》/g, "$1")
+    .replace(/\\([\\｜《》【】])/g, "$1")
+    .replace(/[【】]/g, "")
+    .replace(/^〔図版[^〕]*〕$/gm, "")
+    .trim();
+}
+
+function toggleTTS() {
+  if (ttsActive) {
+    stopTTS();
+    return;
+  }
+  if (!("speechSynthesis" in window)) {
+    showToast("この端末では音声読み上げに対応していません", true);
+    return;
+  }
+  const nodes = [...$("preview").querySelectorAll("[data-speak-idx]")];
+  const queue = nodes.map(el => {
+    const lbl = el.querySelector(".choice-label")?.textContent?.trim();
+    const txt = lbl
+      ? `${lbl}、${cleanForSpeech(el.querySelector(".choice-body")?.textContent || "")}`
+      : cleanForSpeech(el.textContent || "");
+    return { el, text: txt };
+  }).filter(item => item.text);
+  if (!queue.length) return;
+
+  stopTTS();
+  const seq = ++ttsSeq;
+  ttsActive = true;
+  $("tts-btn").setAttribute("aria-pressed", "true");
+  $("tts-btn").textContent = "⏹";
+
+  const speakNext = idx => {
+    if (seq !== ttsSeq || !ttsActive || idx >= queue.length) {
+      if (seq === ttsSeq) stopTTS();
+      return;
+    }
+    const item = queue[idx];
+    document.querySelectorAll(".tts-speaking").forEach(el => el.classList.remove("tts-speaking"));
+    item.el.classList.add("tts-speaking");
+    item.el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const utt = new SpeechSynthesisUtterance(item.text);
+    utt.lang = "ja-JP";
+    utt.rate = state.ttsRate;
+    utt.onend = () => speakNext(idx + 1);
+    utt.onerror = () => { if (seq === ttsSeq) stopTTS(); };
+    window.speechSynthesis.speak(utt);
+  };
+  speakNext(0);
+}
+
+function applyVisualAids() {
+  $("hl-btn").setAttribute("aria-pressed", String(state.hlMode));
+  $("ruler-btn").setAttribute("aria-pressed", String(state.rulerMode));
+  $("pdf-ruler").hidden = !state.rulerMode;
+  $("pdf-ruler").style.top = state.rulerPct + "%";
+  $("tts-rate").textContent = state.ttsRate + "x";
+}
+
+function setupPdfRuler() {
+  const ruler = $("pdf-ruler");
+  const wrap = ruler.parentElement;
+  let dragging = false;
+  const moveToY = clientY => {
+    const rect = wrap.getBoundingClientRect();
+    if (!rect.height) return;
+    state.rulerPct = Math.max(4, Math.min(92, Math.round(((clientY - rect.top) / rect.height) * 100)));
+    ruler.style.top = state.rulerPct + "%";
+  };
+  ruler.addEventListener("pointerdown", e => {
+    dragging = true;
+    ruler.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  ruler.addEventListener("pointermove", e => {
+    if (dragging) moveToY(e.clientY);
+  });
+  const end = () => {
+    if (!dragging) return;
+    dragging = false;
+    saveMeta();
+  };
+  ruler.addEventListener("pointerup", end);
+  ruler.addEventListener("pointercancel", end);
 }
 
 function renderPreview(text, unitObj, stripExp) {
   const root = $("preview");
   root.replaceChildren();
+  const diffInfo = activeDiffInfoOf(unitObj, text);
   if (unitObj.kind === "key") {
     const table = document.createElement("table");
     text.split("\n").forEach((line, i) => {
@@ -314,7 +608,7 @@ function renderPreview(text, unitObj, stripExp) {
       const tr = table.insertRow();
       for (const val of line.replace(/^\||\|$/g, "").split("|")) {
         const cell = document.createElement(i ? "td" : "th");
-        inline(cell, val.trim());
+        inline(cell, val.trim(), -1, null);
         tr.append(cell);
       }
     });
@@ -326,11 +620,16 @@ function renderPreview(text, unitObj, stripExp) {
   let choiceList = null;
   let lastChoiceBody = null;
   let seenChoices = false;
+  let speakIdx = 0;
 
   const flushPara = () => {
     if (!para.length) return;
     const p = document.createElement("p");
-    inline(p, para.join("\n"));
+    p.dataset.speakIdx = String(speakIdx++);
+    para.forEach((seg, idx) => {
+      if (idx > 0) p.append("\n");
+      inline(p, seg.text, seg.offset, diffInfo);
+    });
     root.append(p);
     para = [];
   };
@@ -341,12 +640,17 @@ function renderPreview(text, unitObj, stripExp) {
     tag.className = "auto-strip-tag";
     tag.textContent = tagText;
     const content = document.createElement("span");
-    inline(content, bodyText);
+    inline(content, bodyText, -1, null);
     box.append(tag, " ", content);
     container.append(box);
   };
 
-  for (const line of text.split("\n")) {
+  const rawLines = text.split("\n");
+  let lineOffset = 0;
+  for (let li = 0; li < rawLines.length; li++) {
+    const line = rawLines[li];
+    const curStart = lineOffset;
+    lineOffset += line.length + 1;
     const trimmed = line.trim();
     if (unitObj.kind === "question" && FIGURE_NOTE_RE.test(trimmed)) {
       flushPara();
@@ -366,12 +670,14 @@ function renderPreview(text, unitObj, stripExp) {
       }
       const item = document.createElement("div");
       item.className = "choice-item";
+      item.dataset.speakIdx = String(speakIdx++);
       const lbl = document.createElement("span");
       lbl.className = "choice-label";
-      lbl.textContent = m[1];
+      appendStyledText(lbl, m[1], curStart + 2, diffInfo);
       const body = document.createElement("div");
       body.className = "choice-body";
-      inline(body, m[2]);
+      const bodyIdx = line.indexOf(m[2], 2 + m[1].length);
+      inline(body, m[2], curStart + bodyIdx, diffInfo);
       item.append(lbl, body);
       choiceList.append(item);
       lastChoiceBody = body;
@@ -385,10 +691,12 @@ function renderPreview(text, unitObj, stripExp) {
     } else if (lastChoiceBody) {
       const extra = document.createElement("div");
       extra.className = "choice-cont";
-      inline(extra, "↳ 継続行: " + trimmed);
+      extra.append("↳ 継続行: ");
+      const lead = line.indexOf(trimmed);
+      inline(extra, trimmed, curStart + lead, diffInfo);
       lastChoiceBody.append(extra);
     } else {
-      para.push(line);
+      para.push({ text: line, offset: curStart });
     }
   }
   flushPara();
@@ -556,6 +864,7 @@ function renderLiveMeta() {
   const liveTag = detectNoteTag(draftNote);
   const needsFigureTag = u.kind === "question" && draftBody.includes("〔図版") && !liveTag;
 
+  renderAuditBox(u);
   renderPreview(draftBody, u, !!b.strip_trailing_explanation);
   renderDiff(u.body, draftBody);
 
@@ -629,6 +938,7 @@ function renderTopProgressMap(bookObj, allUnits, activeId) {
 }
 
 function renderCurrentUnit(resetScroll = true) {
+  stopTTS();
   const b = currentBook();
   const u = currentEffectiveUnit();
   if (!b || !u) {
@@ -898,7 +1208,11 @@ async function saveMeta() {
       lastExportAt: state.lastExportAt,
       lastExportMs: state.lastExportMs,
       lastExportCount: state.lastExportCount,
-      exportHistory: state.exportHistory
+      exportHistory: state.exportHistory,
+      hlMode: state.hlMode,
+      rulerMode: state.rulerMode,
+      rulerPct: state.rulerPct,
+      ttsRate: state.ttsRate
     });
   } catch {}
 }
@@ -1292,6 +1606,23 @@ function bindEvents() {
   $("zoom-in").onclick = () => applyZoom(state.scale + 25);
   $("zoom-out").onclick = () => applyZoom(state.scale - 25);
   $("zoom-reset").onclick = () => applyZoom(100);
+  $("ruler-btn").onclick = () => {
+    state.rulerMode = !state.rulerMode;
+    applyVisualAids();
+    saveMeta();
+  };
+  $("tts-btn").onclick = toggleTTS;
+  $("tts-rate").onclick = () => {
+    state.ttsRate = TTS_RATES[(TTS_RATES.indexOf(state.ttsRate) + 1) % TTS_RATES.length];
+    applyVisualAids();
+    saveMeta();
+  };
+  $("hl-btn").onclick = () => {
+    state.hlMode = !state.hlMode;
+    applyVisualAids();
+    renderLiveMeta();
+    saveMeta();
+  };
 
   $("discard-unit-btn").onclick = async () => {
     const b = currentBook();
@@ -1409,6 +1740,7 @@ function bindEvents() {
   };
 
   setupSplitter();
+  setupPdfRuler();
 }
 
 // ---------------- 初期化 & Service Worker ----------------
@@ -1477,6 +1809,10 @@ async function init() {
       state.lastExportMs = meta.lastExportMs || 0;
       state.lastExportCount = meta.lastExportCount || 0;
       state.exportHistory = Array.isArray(meta.exportHistory) ? meta.exportHistory : [];
+      state.hlMode = !!meta.hlMode;
+      state.rulerMode = !!meta.rulerMode;
+      if (Number.isFinite(meta.rulerPct) && meta.rulerPct >= 4 && meta.rulerPct <= 92) state.rulerPct = meta.rulerPct;
+      if (TTS_RATES.includes(meta.ttsRate)) state.ttsRate = meta.ttsRate;
     }
     if (pack && pack.schema === PACK_SCHEMA) {
       state.pack = pack;
@@ -1486,6 +1822,7 @@ async function init() {
     showToast("保存データの復元に失敗しました: " + err.message, true);
   }
   applyLayout();
+  applyVisualAids();
   renderCurrentUnit();
 }
 
