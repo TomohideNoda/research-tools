@@ -2,14 +2,14 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v9";
+const APP_VERSION = "v10";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 
 const CHOICE_RE = /^- ([^\s　]+)[　 ]+(.+)$/;
 const IMAGE_CHOICE_RE = /^[①②③④⑤⑥⑦⑧⑨⑩](?:[\s　]+[①②③④⑤⑥⑦⑧⑨⑩])+$/;
 const FIGURE_NOTE_RE = /^〔図版[^〕]*〕$/;
-const TAG_RE = /^(?:図版必須|図版不要|非設問除外|\[media:required\]|\[media:optional\]|\[exclude\]|テキスト単独不可|テキスト単独可|設問外)(?:[：:\s　]+)?/;
+const TAG_RE = /^(?:図版必須|図版不要|非設問除外|前問参照|\[media:required\]|\[media:optional\]|\[exclude\]|\[context:required\]|テキスト単独不可|テキスト単独可|設問外|前問依存)(?:[：:\s　]+)?/;
 const HIGHLIGHT_RE = /(誤っている|正しくない|適切でない|当てはまらない|該当しない|含まれない|ではない|でない|以外|除く|正しいもの|最も適切)|([0-9０-９]+(?:[\.,][0-9０-９]+)?(?:年|月|日|世紀|回|人|m|km|cm|%|％)?)|([「」『』（）()【】])|(　)/gu;
 const TTS_RATES = [1.0, 1.2, 1.4, 0.85];
 
@@ -149,6 +149,7 @@ function currentEffectiveUnit() {
 function detectNoteTag(note) {
   const s = (note || "").trim();
   if (/非設問除外|\[exclude\]|設問外/.test(s)) return "非設問除外";
+  if (/前問参照|\[context:required\]|前問依存/.test(s)) return "前問参照";
   if (/図版必須|\[media:required\]|テキスト単独不可/.test(s)) return "図版必須";
   if (/図版不要|\[media:optional\]|テキスト単独可/.test(s)) return "図版不要";
   return null;
@@ -156,7 +157,7 @@ function detectNoteTag(note) {
 
 function inspectUnitWarnings(unit, stripExp) {
   const tag = detectNoteTag(unit.note);
-  const media_tag = tag === "非設問除外" ? "excluded" : tag === "図版必須" ? "required" : tag === "図版不要" ? "optional" : null;
+  const media_tag = tag === "非設問除外" ? "excluded" : tag === "前問参照" ? "context_required" : tag === "図版必須" ? "required" : tag === "図版不要" ? "optional" : null;
   if (unit.kind !== "question") return { warnings: [], media_tag };
 
   const choices = [];
@@ -529,6 +530,7 @@ function toggleTTS() {
   }
   const nodes = [...$("preview").querySelectorAll("[data-speak-idx]")];
   const queue = nodes.map(el => {
+    if (el.dataset.speakText) return { el, text: el.dataset.speakText };
     const lbl = el.querySelector(".choice-label")?.textContent?.trim();
     const txt = lbl
       ? `${lbl}、${cleanForSpeech(el.querySelector(".choice-body")?.textContent || "")}`
@@ -597,9 +599,135 @@ function setupPdfRuler() {
   ruler.addEventListener("pointercancel", end);
 }
 
+function parseAnswersLive(text, u) {
+  if (u && text === u.body && u.parsed_answers) return u.parsed_answers;
+  if (!u) return null;
+  const head200 = text.slice(0, 200);
+  const isCand = u.kind === "key" || u.source === "key" ||
+    (u.kind === "context" && head200.includes("解答") && (head200.includes("問題") || head200.includes("設問")));
+  if (!isCand) return null;
+  const rows = [];
+  const seen = new Set();
+  const dups = new Set();
+  const add = (qn, raw, snippet) => {
+    if (seen.has(qn)) dups.add(qn);
+    seen.add(qn);
+    rows.push({ qnum: qn, raw: raw.trim(), snippet: snippet.slice(0, 48) });
+  };
+  if (u.kind === "key") {
+    const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
+    for (const ln of lines.slice(2)) {
+      if (!ln.startsWith("|") || !ln.endsWith("|")) continue;
+      const cols = ln.slice(1, -1).split("|").map(c => c.trim());
+      for (let ci = 0; ci < cols.length - 1; ci += 2) {
+        const m = cols[ci].normalize("NFKC").match(/([0-9]+)/);
+        if (m && cols[ci + 1]) add(Number(m[1]), cols[ci + 1], `${cols[ci]} | ${cols[ci + 1]}`);
+      }
+    }
+  } else {
+    const has1Col = /問題[ 　]解答|設問[ 　]解答/.test(text);
+    for (const rawLn of text.split("\n")) {
+      const ln = rawLn.trim();
+      if (!ln) continue;
+      const norm = ln.normalize("NFKC");
+      let m = /^問([0-9]+)\s+([1-9①-⑩ア-エA-Da-d])(?:\s|$)/.exec(norm);
+      if (m) { add(Number(m[1]), m[2], ln); continue; }
+      m = /^([0-9０-９]+)\s+.*?([①②③④⑤])\s*$/.exec(ln);
+      if (m) { add(Number(m[1].normalize("NFKC")), m[2], ln); continue; }
+      if (/^(?:[0-9]+\s+[1-9①-⑩ア-エA-Da-d]\s+){1,}[0-9]+\s+[1-9①-⑩ア-エA-Da-d]$/.test(norm)) {
+        const toks = norm.split(/\s+/);
+        for (let i = 0; i < toks.length; i += 2) add(Number(toks[i]), toks[i + 1], `${toks[i]} ${toks[i + 1]}`);
+        continue;
+      }
+      if (has1Col && (m = /^([0-9]+)\s+([1-9①-⑩ア-エA-Da-d])\s*$/.exec(norm))) {
+        add(Number(m[1]), m[2], ln);
+      }
+    }
+  }
+  if (!rows.length && u.kind !== "key" && u.source !== "key") return null;
+  const qnums = rows.map(r => r.qnum);
+  const minQ = qnums.length ? Math.min(...qnums) : null;
+  const maxQ = qnums.length ? Math.max(...qnums) : null;
+  const missing = [];
+  if (minQ !== null && maxQ !== null) {
+    for (let q = minQ; q <= maxQ; q++) if (!seen.has(q)) missing.push(q);
+  }
+  return { is_answer_sheet: true, count: rows.length, min_q: minQ, max_q: maxQ, missing, duplicates: [...dups].sort((a, b) => a - b), rows };
+}
+
+function renderAnswerView(root, ans, rawText) {
+  const wrap = document.createElement("div");
+  wrap.className = "ans-view";
+  const head = document.createElement("div");
+  head.className = "ans-head";
+  const strong = document.createElement("strong");
+  strong.textContent = "📋 解答抽出ビュー";
+  const badge = document.createElement("span");
+  const ok = ans.count > 0 && !ans.missing.length && !ans.duplicates.length;
+  badge.className = "audit-pill " + (ok ? "is-ok" : "is-warn");
+  if (ans.count === 0) badge.textContent = "⚠ 抽出0件";
+  else if (ok) badge.textContent = `✓ ${ans.count}件 (問${ans.min_q}〜${ans.max_q})`;
+  else {
+    const errs = [];
+    if (ans.missing.length) errs.push(`抜け:${ans.missing.slice(0, 6).join(",")}`);
+    if (ans.duplicates.length) errs.push(`重複:${ans.duplicates.slice(0, 6).join(",")}`);
+    badge.textContent = `⚠ ${ans.count}件 (${errs.join(" / ")})`;
+  }
+  head.append(strong, badge);
+  wrap.append(head);
+
+  const note = document.createElement("p");
+  note.className = "ans-note";
+  note.textContent = "採点には下の「問番号・正解」のみ使われます（解説文は除外）。🔊で番号と正解だけを読み上げます。";
+  wrap.append(note);
+
+  if (ans.rows.length) {
+    const tbl = document.createElement("table");
+    tbl.className = "ans-table";
+    const thead = tbl.createTHead().insertRow();
+    for (const h of ["問番号", "正解", "元の該当行"]) {
+      const th = document.createElement("th");
+      th.textContent = h;
+      thead.append(th);
+    }
+    const tb = tbl.createTBody();
+    ans.rows.forEach((r, idx) => {
+      const tr = tb.insertRow();
+      tr.dataset.speakIdx = String(idx);
+      tr.dataset.speakText = `問${r.qnum}、${r.raw}`;
+      if (r.qnum % 5 === 0) tr.className = "ans-anchor";
+      const tdQ = tr.insertCell();
+      tdQ.className = "ans-q";
+      tdQ.textContent = `問${r.qnum}`;
+      const tdV = tr.insertCell();
+      tdV.className = "ans-v";
+      tdV.textContent = r.raw;
+      const tdS = tr.insertCell();
+      tdS.className = "ans-s";
+      tdS.textContent = r.snippet;
+    });
+    wrap.append(tbl);
+  }
+
+  const det = document.createElement("details");
+  det.className = "key-raw-details";
+  const sum = document.createElement("summary");
+  sum.textContent = "元の抽出テキスト全文（解説文など）を表示";
+  const pre = document.createElement("pre");
+  pre.textContent = rawText;
+  det.append(sum, pre);
+  wrap.append(det);
+  root.append(wrap);
+}
+
 function renderPreview(text, unitObj, stripExp) {
   const root = $("preview");
   root.replaceChildren();
+  const parsedAns = parseAnswersLive(text, unitObj);
+  if (parsedAns && parsedAns.is_answer_sheet) {
+    renderAnswerView(root, parsedAns, text);
+    return;
+  }
   const diffInfo = activeDiffInfoOf(unitObj, text);
   if (unitObj.kind === "key") {
     const table = document.createElement("table");
@@ -881,7 +1009,8 @@ function renderLiveMeta() {
   const tagMap = {
     "図版必須": ["pill pill-req", "図版必須"],
     "図版不要": ["pill pill-opt", "図版不要"],
-    "非設問除外": ["pill pill-excl", "非設問除外"]
+    "非設問除外": ["pill pill-excl", "非設問除外"],
+    "前問参照": ["pill pill-ctx", "前問参照"]
   };
   if (liveTag && tagMap[liveTag]) {
     const sp = document.createElement("span");
