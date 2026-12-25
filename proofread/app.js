@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v11";
+const APP_VERSION = "v12";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 
@@ -38,6 +38,7 @@ const state = {
 };
 let ttsActive = false;
 let ttsSeq = 0;
+let copyRefTimer = null;
 
 // ---------------- IndexedDB ----------------
 function openDB() {
@@ -115,6 +116,67 @@ function nowIso() {
 
 function labelOf(u) {
   return (u.title || u.id).split("　[PDF ")[0];
+}
+
+function unitRefText(bookObj = currentBook(), unitObj = currentBaseUnit()) {
+  if (!bookObj || !unitObj) return "";
+  return `${bookObj.book} / ${unitObj.id}（${labelOf(unitObj)}）`;
+}
+
+function renderRefButton(copied = false) {
+  const btn = $("copy-ref-btn");
+  if (!btn) return;
+  const b = currentBook();
+  const u = currentBaseUnit();
+  if (!b || !u) {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  btn.classList.toggle("copied", copied);
+  btn.textContent = copied ? "✓ コピー済" : `📋 ${u.id}`;
+  const ref = unitRefText(b, u);
+  btn.title = `AI相談用に参照IDをコピー (${ref})`;
+  btn.setAttribute("aria-label", `参照IDをコピー: ${ref}`);
+}
+
+async function writeClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.readOnly = true;
+  ta.style.position = "fixed";
+  ta.style.top = "0";
+  ta.style.left = "0";
+  ta.style.opacity = "0";
+  ta.style.fontSize = "16px";
+  document.body.append(ta);
+  ta.focus();
+  ta.select();
+  try { ta.setSelectionRange(0, text.length); } catch {}
+  const ok = document.execCommand("copy");
+  ta.remove();
+  if (!ok) throw new Error("clipboard copy failed");
+}
+
+async function copyRef() {
+  const text = unitRefText();
+  if (!text) return;
+  clearTimeout(copyRefTimer);
+  try {
+    await writeClipboard(text);
+    renderRefButton(true);
+    showToast("参照IDをコピーしました: " + text);
+    copyRefTimer = setTimeout(() => renderRefButton(false), 1400);
+  } catch {
+    renderRefButton(false);
+    showToast("クリップボードへのコピーに失敗しました: " + text, true);
+  }
 }
 
 function currentBook() {
@@ -1109,6 +1171,7 @@ function renderTopProgressMap(bookObj, allUnits, activeId) {
 
 function renderCurrentUnit(resetScroll = true) {
   stopTTS();
+  clearTimeout(copyRefTimer);
   const b = currentBook();
   const u = currentEffectiveUnit();
   if (!b || !u) {
@@ -1118,6 +1181,7 @@ function renderCurrentUnit(resetScroll = true) {
     $("unit-title").textContent = "原典照合モバイル";
     $("unit-sub").textContent = "パック未読込";
     $("unit-warn").hidden = true;
+    renderRefButton(false);
     renderTopProgressMap(null, [], null);
     updateTopBadge();
     return;
@@ -1134,6 +1198,7 @@ function renderCurrentUnit(resetScroll = true) {
 
   $("unit-title").textContent = labelOf(u);
   $("unit-sub").textContent = `${b.short_label} · ${idx + 1}/${b.units.length} (済 ${verifiedCount})`;
+  renderRefButton(false);
 
   const kindLabels = { question: "問題", context: "共通文", key: "解答表" };
   $("kind-pill").dataset.kind = u.kind;
@@ -1782,6 +1847,7 @@ function bindEvents() {
     saveMeta();
   };
   $("tts-btn").onclick = toggleTTS;
+  $("copy-ref-btn").onclick = copyRef;
   $("tts-rate").onclick = () => {
     state.ttsRate = TTS_RATES[(TTS_RATES.indexOf(state.ttsRate) + 1) % TTS_RATES.length];
     applyVisualAids();

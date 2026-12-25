@@ -318,6 +318,22 @@ button:disabled{opacity:.42;cursor:default}
   white-space:nowrap;
 }
 .mini-btn.accent{color:var(--teal);border-color:var(--teal)}
+.mini-btn.ref-btn{
+  flex:none;
+  max-width:128px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  font-family:ui-monospace,Menlo,monospace;
+  font-size:11.5px;
+  color:var(--muted);
+  background:#f8fbfa;
+  border-color:#cddad8;
+}
+.mini-btn.ref-btn.copied{
+  background:#e6f5ef;
+  color:var(--teal);
+  border-color:var(--teal);
+}
 .mini-btn.warn-mini{border-color:#d9961c;color:#8a5200;background:#fffaf0}
 .danger-text{color:#9b2c1a;border-color:#e4a396}
 
