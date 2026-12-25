@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v10";
+const APP_VERSION = "v11";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 
@@ -122,12 +122,41 @@ function currentBook() {
   return state.pack.books.find(b => b.book === state.bookId) || state.pack.books[0] || null;
 }
 
+function expectedChoicesOf(bookObj) {
+  if (!bookObj) return 4;
+  if (Number.isInteger(bookObj.expected_choices) && bookObj.expected_choices >= 2 && bookObj.expected_choices <= 10) {
+    return bookObj.expected_choices;
+  }
+  const counts = new Map();
+  let qTotal = 0;
+  for (const u of (bookObj.units || [])) {
+    if (u.kind !== "question") continue;
+    qTotal++;
+    let n = 0;
+    for (const line of (u.body || "").split("\n")) {
+      if (CHOICE_RE.test(line)) n++;
+    }
+    if (n >= 2 && n <= 10) counts.set(n, (counts.get(n) || 0) + 1);
+  }
+  if (!counts.size || qTotal < 3) return 4;
+  let topN = 4, topCnt = -1;
+  for (const [n, cnt] of counts.entries()) {
+    if (cnt > topCnt || (cnt === topCnt && n === 4)) {
+      topN = n;
+      topCnt = cnt;
+    }
+  }
+  return topCnt * 2 >= qTotal ? topN : 4;
+}
+
 function getEffectiveUnit(bookObj, baseUnit) {
   const ed = state.edits[bookObj.book]?.[baseUnit.id];
   const merged = ed
     ? { ...baseUnit, body: ed.body, status: ed.status, note: ed.note, edited_at: ed.edited_at }
     : { ...baseUnit };
-  const inspected = inspectUnitWarnings(merged, !!bookObj.strip_trailing_explanation);
+  merged.base_body = baseUnit.body;
+  merged.body_edited = !!(ed && ed.body !== baseUnit.body);
+  const inspected = inspectUnitWarnings(merged, !!bookObj.strip_trailing_explanation, expectedChoicesOf(bookObj));
   merged.warnings = inspected.warnings;
   merged.media_tag = inspected.media_tag;
   return merged;
@@ -155,8 +184,9 @@ function detectNoteTag(note) {
   return null;
 }
 
-function inspectUnitWarnings(unit, stripExp) {
+function inspectUnitWarnings(unit, stripExp, expectedChoices = 4) {
   const tag = detectNoteTag(unit.note);
+  const hasMediaTag = tag === "図版必須" || tag === "図版不要" || tag === "非設問除外";
   const media_tag = tag === "非設問除外" ? "excluded" : tag === "前問参照" ? "context_required" : tag === "図版必須" ? "required" : tag === "図版不要" ? "optional" : null;
   if (unit.kind !== "question") return { warnings: [], media_tag };
 
@@ -187,16 +217,16 @@ function inspectUnitWarnings(unit, stripExp) {
   const warnings = [];
   if (hasImageChoices) {
     warnings.push({ code: "image_choices", label: "図版選択肢" });
-  } else if (unit.body.includes("〔図版") && !media_tag) {
+  } else if (unit.body.includes("〔図版") && !hasMediaTag) {
     warnings.push({ code: "figure_unmarked", label: "図版未判定" });
   }
   if (choices.some(c => c.text.includes("解説") || c.text.includes("正解") || c.text.includes("\n"))) {
     warnings.push({ code: "choice_mix", label: "選択肢混入疑い" });
   }
-  if (!hasImageChoices && choices.length !== 4 && media_tag !== "excluded") {
-    warnings.push({ code: "choice_count", label: `${choices.length}択` });
+  if (!hasImageChoices && choices.length !== expectedChoices && media_tag !== "excluded") {
+    warnings.push({ code: "choice_count", label: `${choices.length}択（${expectedChoices}択以外）` });
   }
-  if (unit.audit && unit.audit.level === "warn") {
+  if (unit.audit && unit.audit.level === "warn" && !unit.body_edited) {
     const firstHi = (unit.audit.findings || []).find(f => f.severity === "high");
     warnings.push({ code: "audit_warn", label: firstHi ? firstHi.label : "第二の目要確認" });
   }
@@ -295,7 +325,8 @@ function unwrapLines(body, stripExp) {
 
 // ---------------- プレビュー描画・第二の目・TTS・視覚補助 ----------------
 function activeDiffInfoOf(unitObj, rawText) {
-  if (!unitObj || rawText !== unitObj.body) return null;
+  const auditBase = unitObj ? (unitObj.base_body ?? unitObj.body) : null;
+  if (!unitObj || rawText !== auditBase) return null;
   const diffs = unitObj.audit?.ocr_diffs || [];
   const spans = [];
   const inserts = [];
@@ -447,7 +478,14 @@ function renderAuditBox(unitObj) {
   }
   box.append(row);
 
-  const notable = (au.findings || []).filter(f => f.code !== "ocr_diff" || !au.ocr_diffs?.length);
+  const editedBody = !!unitObj.body_edited;
+  const notable = (au.findings || []).filter(f => (!editedBody || f.layer === 1) && (f.code !== "ocr_diff" || !au.ocr_diffs?.length));
+  if (editedBody) {
+    const noteDiv = document.createElement("div");
+    noteDiv.className = "sub-info";
+    noteDiv.textContent = "※ 本文を編集済みのため、第二の目の再照合はPC取り込み時に自動更新されます。";
+    box.append(noteDiv);
+  }
   if (notable.length) {
     const ul = document.createElement("ul");
     ul.className = "audit-findings";
@@ -459,7 +497,7 @@ function renderAuditBox(unitObj) {
     box.append(ul);
   }
 
-  const diffs = (au.ocr_diffs || []).slice(0, 8);
+  const diffs = editedBody ? [] : (au.ocr_diffs || []).slice(0, 8);
   if (diffs.length) {
     const list = document.createElement("div");
     list.className = "audit-diffs";
@@ -630,17 +668,19 @@ function parseAnswersLive(text, u) {
       const ln = rawLn.trim();
       if (!ln) continue;
       const norm = ln.normalize("NFKC");
-      let m = /^問([0-9]+)\s+([1-9①-⑩ア-エA-Da-d])(?:\s|$)/.exec(norm);
-      if (m) { add(Number(m[1]), m[2], ln); continue; }
-      m = /^([0-9０-９]+)\s+.*?([①②③④⑤])\s*$/.exec(ln);
+      let m = /^問([0-9０-９]+)\s+(10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])(?:\s|$)/.exec(ln);
       if (m) { add(Number(m[1].normalize("NFKC")), m[2], ln); continue; }
-      if (/^(?:[0-9]+\s+[1-9①-⑩ア-エA-Da-d]\s+){1,}[0-9]+\s+[1-9①-⑩ア-エA-Da-d]$/.test(norm)) {
+      if (/^(?:[0-9]+\s+(?:10|[1-9①-⑩ア-コA-Ja-j])\s+){1,}[0-9]+\s+(?:10|[1-9①-⑩ア-コA-Ja-j])$/.test(norm)) {
         const toks = norm.split(/\s+/);
-        for (let i = 0; i < toks.length; i += 2) add(Number(toks[i]), toks[i + 1], `${toks[i]} ${toks[i + 1]}`);
+        const rawToks = ln.split(/\s+/);
+        const srcToks = rawToks.length === toks.length ? rawToks : toks;
+        for (let i = 0; i < toks.length; i += 2) add(Number(toks[i]), srcToks[i + 1], `${srcToks[i]} ${srcToks[i + 1]}`);
         continue;
       }
-      if (has1Col && (m = /^([0-9]+)\s+([1-9①-⑩ア-エA-Da-d])\s*$/.exec(norm))) {
-        add(Number(m[1]), m[2], ln);
+      m = /^([0-9０-９]+)\s+.*?([①②③④⑤⑥⑦⑧⑨⑩])\s*$/.exec(ln);
+      if (m) { add(Number(m[1].normalize("NFKC")), m[2], ln); continue; }
+      if (has1Col && (m = /^([0-9０-９]+)\s+(10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])\s*$/.exec(ln))) {
+        add(Number(m[1].normalize("NFKC")), m[2], ln);
       }
     }
   }
@@ -987,12 +1027,13 @@ function renderLiveMeta() {
 
   const draftBody = $("body").value;
   const draftNote = $("note").value;
-  const liveUnit = { ...u, body: draftBody, note: draftNote };
-  const inspected = inspectUnitWarnings(liveUnit, !!b.strip_trailing_explanation);
+  const liveUnit = { ...u, body: draftBody, note: draftNote, body_edited: draftBody !== (u.base_body ?? u.body) };
+  const inspected = inspectUnitWarnings(liveUnit, !!b.strip_trailing_explanation, expectedChoicesOf(b));
   const liveTag = detectNoteTag(draftNote);
-  const needsFigureTag = u.kind === "question" && draftBody.includes("〔図版") && !liveTag;
+  const hasMediaTag = liveTag === "図版必須" || liveTag === "図版不要" || liveTag === "非設問除外";
+  const needsFigureTag = u.kind === "question" && draftBody.includes("〔図版") && !hasMediaTag;
 
-  renderAuditBox(u);
+  renderAuditBox(liveUnit);
   renderPreview(draftBody, u, !!b.strip_trailing_explanation);
   renderDiff(u.body, draftBody);
 
@@ -1019,7 +1060,7 @@ function renderLiveMeta() {
     pills.append(sp);
   }
   for (const w of inspected.warnings) {
-    if (w.code === "figure_unmarked" && liveTag) continue;
+    if (w.code === "figure_unmarked" && hasMediaTag) continue;
     if (w.code === "choice_count" && liveTag === "非設問除外") continue;
     const sp = document.createElement("span");
     sp.className = "pill pill-warn";
