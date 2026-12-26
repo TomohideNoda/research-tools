@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v12";
+const APP_VERSION = "v13";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 
@@ -1763,6 +1763,10 @@ function insertMarkup(kind) {
   } else if (kind === "underline") {
     text = `【${sel}】`;
     cur = start + 1 + sel.length;
+  } else if (kind === "blank") {
+    const inner = sel.trim() ? sel : "\u3000";
+    text = `［${inner}］`;
+    cur = start + text.length;
   } else if (kind === "figure") {
     text = "〔図版〕";
     cur = start + text.length;
