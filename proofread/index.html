@@ -94,12 +94,17 @@
       </div>
 
       <div id="sheet" class="sheet">
+        <div id="sheet-mode-bar" class="sheet-mode-bar" role="tablist" aria-label="表示モード切替" hidden>
+          <button id="mode-orig-btn" type="button" role="tab" aria-selected="true" class="mode-tab">原稿</button>
+          <button id="mode-prompt-btn" type="button" role="tab" aria-selected="false" class="mode-tab">🤖 LLM出題</button>
+        </div>
         <div id="sheet-meta-bar" class="sheet-meta-bar" hidden>
           <span id="warn-pills" class="pill-row"></span>
           <button id="discard-unit-btn" type="button" class="mini-btn danger-text" title="この問のモバイルでの変更をすべて破棄して元に戻す" hidden>変更を破棄</button>
         </div>
         <div id="audit-box" class="audit-box" hidden></div>
         <div id="preview" class="preview"></div>
+        <div id="prompt-preview" class="prompt-preview" hidden></div>
 
         <div id="editor" class="editor" hidden>
           <div class="editor-tools">
@@ -237,6 +242,7 @@
         <li><strong>グレー帯</strong>：自動除去対象のため原稿に残したままでOK</li>
         <li><strong>スマホで大変な修正</strong>：<code>PCで修正</code> を付けて「保留」か「修正要」で飛ばす</li>
         <li><strong>カスタム挿入</strong>：編集画面の <code>＋ よく使う文字</code> で頻出の記号・短文を登録（選択文字をそのまま取り込み可、対括弧は選択文字を自動で囲む）</li>
+        <li><strong>LLM出題確認</strong>：原稿上部の <code>🤖 LLM出題</code> タブで本番出題時の整形・選択肢変換・記号衝突をオフライン確認</li>
         <li><strong>AI相談用IDコピー</strong>：ツールバーの <code>📋 ID</code> で <code>冊子ID / 固定ID（設問）</code> をクリップボードへコピー</li>
       </ul>
     </div>

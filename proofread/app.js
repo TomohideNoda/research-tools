@@ -2,9 +2,21 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v15";
+const APP_VERSION = "v16";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
+const ALL_LETTERS = "ABCDEFGHIJ";
+const CIRCLED_NUMS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳";
+const CHOICE_LABEL_JA = { 2: "二択", 3: "三択", 4: "四択", 5: "五択" };
+const KANA_SUGGESTIONS = "アイウエオカキクケコ";
+const QNUM_RE = /(?:問題|問|Q|q|No\.?)\s*([0-9０-９]+)/;
+const TRAILING_SCORE_RE = /[\s　]*[（(]\s*(?:各)?[0-9０-９]+点\s*[）)][\s　]*$/gm;
+const ESCAPED_MARKUP_RE = /\\([\\｜《》【】])/g;
+const BRACKET_SYMBOL_RE = /[［\[（(「『〔【]([A-JＡ-Ｊ])[］\]）)」』〕】]/g;
+const LINE_HEAD_FW_RE = /^[\s　]*([Ａ-Ｊ])(?:[\s　．.・：:）)])/gm;
+const LINE_HEAD_HW_RE = /^[\s　]*([A-J])(?:[．.・：:）)]|[\s　]+(?=\S))/gm;
+const RANGE_SYMBOL_RE = /(?<![A-Za-zＡ-Ｚ])([A-JＡ-Ｊ])(?![A-Za-zＡ-Ｚ])[\s　]*[〜～\-－ー・、,と][\s　]*([A-JＡ-Ｊ])(?![A-Za-zＡ-Ｚ])/g;
+const STANDALONE_FW_RE = /(?<![Ａ-Ｚ])([Ａ-Ｊ])(?![Ａ-Ｚ])/g;
 const MAX_CUSTOM_SNIPPETS = 24;
 const MAX_SNIPPET_LEN = 40;
 const BRACKET_PAIRS = [
@@ -43,6 +55,7 @@ const state = {
   rulerMode: false,
   rulerPct: 38,
   ttsRate: 1.2,
+  promptViewMode: false,
   snippets: [],
   managingSnippets: false
 };
@@ -241,7 +254,7 @@ function getEffectiveUnit(bookObj, baseUnit) {
     : { ...baseUnit };
   merged.base_body = baseUnit.body;
   merged.body_edited = !!(ed && ed.body !== baseUnit.body);
-  const inspected = inspectUnitWarnings(merged, !!bookObj.strip_trailing_explanation, expectedChoicesOf(bookObj));
+  const inspected = inspectUnitWarnings(merged, !!bookObj.strip_trailing_explanation, expectedChoicesOf(bookObj), bookObj);
   merged.warnings = inspected.warnings;
   merged.media_tag = inspected.media_tag;
   return merged;
@@ -269,7 +282,7 @@ function detectNoteTag(note) {
   return null;
 }
 
-function inspectUnitWarnings(unit, stripExp, expectedChoices = 4) {
+function inspectUnitWarnings(unit, stripExp, expectedChoices = 4, bookObj = null) {
   const tag = detectNoteTag(unit.note);
   const hasMediaTag = tag === "図版必須" || tag === "図版不要" || tag === "非設問除外";
   const media_tag = tag === "非設問除外" ? "excluded" : tag === "前問参照" ? "context_required" : tag === "図版必須" ? "required" : tag === "図版不要" ? "optional" : null;
@@ -311,11 +324,586 @@ function inspectUnitWarnings(unit, stripExp, expectedChoices = 4) {
   if (!hasImageChoices && choices.length !== expectedChoices && media_tag !== "excluded") {
     warnings.push({ code: "choice_count", label: `${choices.length}択（${expectedChoices}択以外）` });
   }
+  if (media_tag !== "excluded") {
+    const pv = buildPromptPreviewJs(bookObj, unit, unit.body, unit.note, unit.status);
+    if (pv.symbol_conflict && pv.symbol_conflict.has_conflict) {
+      warnings.push({ code: "symbol_conflict", label: `記号衝突疑い (${pv.symbol_conflict.symbols.join("/")})` });
+    }
+  }
   if (unit.audit && unit.audit.level === "warn" && !unit.body_edited) {
     const firstHi = (unit.audit.findings || []).find(f => f.severity === "high");
     warnings.push({ code: "audit_warn", label: firstHi ? firstHi.label : "第二の目要確認" });
   }
   return { warnings, media_tag };
+}
+
+// ---------------- 本番 LLM 出題プロンプト変換（オフライン汎用プレビュー） ----------------
+function escapeRegexJs(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function extractQnumJs(title) {
+  const head = (title || "").split("　p.")[0].trim();
+  const norm = head.normalize("NFKC");
+  const m = QNUM_RE.exec(norm);
+  if (m) return { qnum: Number(m[1]), label: head };
+  const m2 = /([0-9]+)/.exec(norm);
+  if (m2) return { qnum: Number(m2[1]), label: head };
+  return { qnum: null, label: head };
+}
+
+function unescapeMarkupJs(text) {
+  return text.replace(ESCAPED_MARKUP_RE, "$1");
+}
+
+function stripTrailingScoreJs(text) {
+  const found = [];
+  const cleaned = text.replace(TRAILING_SCORE_RE, m => {
+    found.push(m.trim());
+    return "";
+  }).trim();
+  if (!found.length) return { text, stripped: null };
+  return { text: cleaned, stripped: found[found.length - 1] };
+}
+
+function choiceLabelRegexJs(label) {
+  let s = (label || "").trim().replace(/[.．、:：]+$/, "");
+  if (!s) return null;
+  if (s.length >= 2 && (s.endsWith(")") || s.endsWith("）")) && !(s.startsWith("(") || s.startsWith("（"))) {
+    s = s.slice(0, -1);
+  }
+  if (!s) return null;
+  const wrapped = s.length >= 3 && (s.startsWith("(") || s.startsWith("（")) && (s.endsWith(")") || s.endsWith("）"));
+  const core = wrapped ? s.slice(1, -1).trim() : s;
+  if (!core) return null;
+  const parts = [];
+  for (const ch of Array.from(core)) {
+    const code = ch.charCodeAt(0);
+    if (CIRCLED_NUMS.includes(ch)) {
+      parts.push(escapeRegexJs(ch));
+    } else if (code < 128 && /[0-9A-Za-z]/.test(ch)) {
+      const fw = String.fromCharCode(code + 0xFEE0);
+      parts.push(`[${escapeRegexJs(ch)}${escapeRegexJs(fw)}]`);
+    } else if ((code >= 0xFF10 && code <= 0xFF19) || (code >= 0xFF21 && code <= 0xFF3A) || (code >= 0xFF41 && code <= 0xFF5A)) {
+      const hw = String.fromCharCode(code - 0xFEE0);
+      parts.push(`[${escapeRegexJs(hw)}${escapeRegexJs(ch)}]`);
+    } else {
+      parts.push(escapeRegexJs(ch));
+    }
+  }
+  const corePat = parts.join("");
+  return wrapped ? `[（(][\\s　]*${corePat}[\\s　]*[）)]` : corePat;
+}
+
+function normalizeChoiceSymbolRefsJs(text, choices) {
+  if (choices.length < 2) return { text, records: [] };
+  const firstPat = choiceLabelRegexJs(choices[0].label);
+  const lastPat = choiceLabelRegexJs(choices[choices.length - 1].label);
+  if (!firstPat || !lastPat || firstPat === lastPat) return { text, records: [] };
+  const pat = new RegExp(
+    "(次[\\s　]*の|下[\\s　]*の|以[\\s　]*下[\\s　]*の|選[\\s　]*択[\\s　]*肢(?:[\\s　]*の)?)" +
+    "[\\s　]*" + firstPat + "[\\s　]*[〜～\\-－ー・][\\s　]*" + lastPat +
+    "([\\s　]*の[\\s　]*う[\\s　]*ち[\\s　]*か[\\s　]*ら|[\\s　]*の[\\s　]*中[\\s　]*か[\\s　]*ら|[\\s　]*か[\\s　]*ら|[\\s　]*の[\\s　]*う[\\s　]*ち|[\\s　]*の[\\s　]*中)",
+    "g"
+  );
+  const records = [];
+  const cleaned = text.replace(pat, (full, prefix, suffix) => {
+    const prefixRaw = prefix.replace(/[\s　]+/g, "");
+    const prefixHead = prefixRaw.endsWith("の") ? prefixRaw.slice(0, -1) : prefixRaw;
+    const suffixRaw = suffix.replace(/[\s　]+/g, "");
+    let normalized;
+    if (suffixRaw === "のうちから" || suffixRaw === "の中から" || suffixRaw === "から") {
+      normalized = `${prefixHead}の中から`;
+    } else if (suffixRaw === "のうち") {
+      normalized = `${prefixHead}のうち`;
+    } else {
+      normalized = `${prefixHead}の中`;
+    }
+    records.push({ original: full, normalized });
+    return normalized;
+  });
+  return { text: cleaned, records };
+}
+
+function relabelItemSymbolsJs(text, choices, qid, promptCfg) {
+  const relabelSpec = promptCfg?.relabel_item_symbols;
+  if (!relabelSpec || typeof relabelSpec !== "object" || !Object.hasOwn(relabelSpec, qid)) {
+    return { text, choices, records: [], error: null };
+  }
+  const entry = relabelSpec[qid];
+  if (!entry || typeof entry !== "object" || !entry.mapping || typeof entry.mapping !== "object") {
+    return { text, choices, records: [], error: `${qid}: relabel_item_symbols の mapping 定義が不正です` };
+  }
+  const keys = Object.keys(entry.mapping);
+  if (!keys.length) {
+    return { text, choices, records: [], error: `${qid}: relabel_item_symbols の mapping 定義が空です` };
+  }
+  const mapping = {};
+  for (const k of keys) {
+    const v = entry.mapping[k];
+    if (typeof k !== "string" || typeof v !== "string" || !k || !v) {
+      return { text, choices, records: [], error: `${qid}: relabel_item_symbols の記号ペアが不正です` };
+    }
+    mapping[k] = v;
+  }
+  const sortedKeys = [...keys].sort((a, b) => b.length - a.length);
+  const parts = sortedKeys.map(k => (
+    k.length === 1 && /^[A-Za-z]$/.test(k)
+      ? `(?<![A-Za-z])${escapeRegexJs(k)}(?![A-Za-z])`
+      : escapeRegexJs(k)
+  ));
+  const pat = new RegExp(parts.join("|"), "g");
+  let count = 0;
+  const sub = s => s.replace(pat, m => { count++; return mapping[m]; });
+  const newText = sub(text);
+  const newChoices = choices.map(ch => ({ label: ch.label, text: sub(ch.text) }));
+  if (count === 0) {
+    return { text, choices, records: [], error: `${qid}: relabel_item_symbols が指定されていますが置換対象が見つかりません` };
+  }
+  const rec = {
+    original: keys.join("/"),
+    normalized: keys.map(k => mapping[k]).join("/"),
+    kind: "item_symbol_relabel",
+    reason: typeof entry.reason === "string" ? entry.reason.trim() : "",
+  };
+  return { text: newText, choices: newChoices, records: [rec], error: null };
+}
+
+function splitQuestionBodyJs(body, stripExp) {
+  const lines = (body || "").split("\n");
+  let textLines = [];
+  let choices = [];
+  let inChoices = false;
+  let hasImageChoices = false;
+  for (const line of lines) {
+    if (FIGURE_NOTE_RE.test(line.trim())) continue;
+    const m = CHOICE_RE.exec(line);
+    if (m) {
+      inChoices = true;
+      choices.push({ label: m[1].trim(), text: m[2].trim() });
+    } else if (inChoices && choices.length && line.trim()) {
+      if (!stripExp) choices[choices.length - 1].text += "\n" + line.trim();
+    } else {
+      if (!inChoices) textLines.push(line);
+      else if (line.trim() && !stripExp) textLines.push(line);
+    }
+  }
+  if (!choices.length) {
+    const filtered = [];
+    for (const line of textLines) {
+      const stripped = line.trim();
+      if (!choices.length && IMAGE_CHOICE_RE.test(stripped)) {
+        const labels = stripped.split(/[\s　]+/);
+        choices = labels.map(lbl => ({ label: lbl, text: "[図版選択肢]" }));
+        hasImageChoices = true;
+      } else {
+        filtered.push(line);
+      }
+    }
+    if (hasImageChoices) textLines = filtered;
+  }
+  const qText = unescapeMarkupJs(textLines.join("\n").trim());
+  for (const ch of choices) ch.text = unescapeMarkupJs(ch.text);
+  return { qText, choices, hasImageChoices };
+}
+
+function detectSymbolConflictsJs(qText, choices, nChoices) {
+  const n = Number.isInteger(nChoices) && nChoices >= 2 && nChoices <= 10
+    ? nChoices
+    : (choices.length >= 2 && choices.length <= 10 ? choices.length : 4);
+  const targetHw = new Set(ALL_LETTERS.slice(0, n).split(""));
+  const combined = [qText, ...choices.map(c => c.text || "")].join("\n");
+  const foundSymbols = [];
+  const matches = [];
+  const addSym = (rawSym, snippet) => {
+    const norm = rawSym.normalize("NFKC");
+    if (!targetHw.has(norm)) return;
+    if (!foundSymbols.includes(rawSym)) foundSymbols.push(rawSym);
+    const clean = (snippet || "").trim();
+    if (clean && !matches.includes(clean) && matches.length < 8) matches.push(clean);
+  };
+  for (const m of combined.matchAll(BRACKET_SYMBOL_RE)) addSym(m[1], m[0]);
+  for (const m of combined.matchAll(LINE_HEAD_FW_RE)) addSym(m[1], m[0]);
+  const hwHeads = [];
+  for (const m of combined.matchAll(LINE_HEAD_HW_RE)) {
+    if (targetHw.has(m[1])) hwHeads.push([m[1], m[0]]);
+  }
+  if (new Set(hwHeads.map(x => x[0])).size >= 2) {
+    for (const [sym, snip] of hwHeads) addSym(sym, snip);
+  }
+  for (const m of combined.matchAll(RANGE_SYMBOL_RE)) {
+    const n1 = m[1].normalize("NFKC");
+    const n2 = m[2].normalize("NFKC");
+    if (targetHw.has(n1) && targetHw.has(n2) && n1 !== n2) {
+      addSym(m[1], m[0]);
+      addSym(m[2], m[0]);
+    }
+  }
+  const fwStandalone = [];
+  for (const m of combined.matchAll(STANDALONE_FW_RE)) {
+    if (targetHw.has(m[1].normalize("NFKC"))) fwStandalone.push(m[1]);
+  }
+  if (new Set(fwStandalone).size >= 2) {
+    for (const sym of fwStandalone) addSym(sym, sym);
+  }
+  foundSymbols.sort((a, b) => {
+    const ia = ALL_LETTERS.indexOf(a.normalize("NFKC"));
+    const ib = ALL_LETTERS.indexOf(b.normalize("NFKC"));
+    return ia !== ib ? ia - ib : (a < b ? -1 : a > b ? 1 : 0);
+  });
+  const suggestedMapping = {};
+  for (const sym of foundSymbols) {
+    const idx = ALL_LETTERS.indexOf(sym.normalize("NFKC"));
+    suggestedMapping[sym] = KANA_SUGGESTIONS[idx];
+  }
+  return {
+    has_conflict: foundSymbols.length > 0,
+    symbols: foundSymbols,
+    matches,
+    choice_letters: ALL_LETTERS.slice(0, n),
+    suggested_mapping: suggestedMapping,
+  };
+}
+
+function systemPromptJs(region, nChoices = 4) {
+  if (nChoices === 4) {
+    return (
+      `以下は、${region}のご当地検定で出題された四択問題です。\n` +
+      "回答する前に、問題文と選択肢を分析してください。どのように推論しても構いません。" +
+      "ただし、最終回答は必ず <answer>A/B/C/D</answer> の形式で、タグ内に選択した記号1文字だけを出力してください。" +
+      "回答タグと同じ行には、ほかの文字を含めないでください。"
+    );
+  }
+  const letters = ALL_LETTERS.slice(0, nChoices);
+  const slash = letters.split("").join("/");
+  const kind = CHOICE_LABEL_JA[nChoices] || `${nChoices}択`;
+  return (
+    `以下は、${region}のご当地検定で出題された${kind}問題です。\n` +
+    "回答する前に、問題文と選択肢を分析してください。どのように推論しても構いません。" +
+    `ただし、最終回答は必ず <answer>${slash}</answer> の形式で、タグ内に選択した記号1文字だけを出力してください。` +
+    "回答タグと同じ行には、ほかの文字を含めないでください。"
+  );
+}
+
+function buildPromptPreviewJs(bookObj, unitObj, draftBody, draftNote, draftStatus) {
+  const cfg = bookObj?.prompt_config || {};
+  const region = cfg.region || "（地域名未設定）";
+  const manifestMatched = !!cfg.manifest_matched;
+  const manifestName = cfg.manifest_name || null;
+  const stripExp = !!(cfg.strip_trailing_explanation ?? bookObj?.strip_trailing_explanation);
+  const res = {
+    applicable: unitObj?.kind === "question",
+    question_id: null,
+    exam_id: cfg.exam_id || bookObj?.book || "",
+    region,
+    manifest_matched: manifestMatched,
+    manifest_name: manifestName,
+    status_kind: "not_question",
+    status_label: "設問以外",
+    skip_reason: null,
+    transforms: [],
+    errors: [],
+    warnings: [],
+    symbol_conflict: { has_conflict: false, symbols: [], matches: [], choice_letters: "ABCD", suggested_mapping: {} },
+    n_choices: 0,
+    original_labels: {},
+    system_prompt: null,
+    user_prompt: null,
+    messages: null,
+  };
+  if (!unitObj || unitObj.kind !== "question") return res;
+
+  const cleanNote = (draftNote || "").trim() === "＿＿" ? "" : (draftNote || "").trim();
+  const exclIds = Array.isArray(cfg.exclude_unit_ids) ? cfg.exclude_unit_ids : [];
+  if (exclIds.includes(unitObj.id) || /非設問除外|\[exclude\]|設問外/.test(cleanNote)) {
+    res.status_kind = "excluded";
+    res.status_label = "非設問除外（対象外）";
+    res.skip_reason = cleanNote || "非設問除外";
+    return res;
+  }
+
+  const { qnum } = extractQnumJs(unitObj.title || unitObj.id);
+  const errors = [];
+  const warnings = [];
+  const qid = qnum !== null ? `q${String(qnum).padStart(3, "0")}` : "q000";
+  if (qnum === null) errors.push(`${unitObj.id}: 問番号を抽出できません`);
+  res.question_id = qid;
+
+  const body = draftBody ?? unitObj.body ?? "";
+  const figCount = body.split("\n").filter(ln => FIGURE_NOTE_RE.test(ln.trim())).length;
+  const rawSplit = splitQuestionBodyJs(body, false);
+  const sp = splitQuestionBodyJs(body, stripExp);
+  const stripExpApplied = stripExp && (
+    sp.qText !== rawSplit.qText ||
+    JSON.stringify(sp.choices) !== JSON.stringify(rawSplit.choices)
+  );
+  let qText = sp.qText;
+  let choices = sp.choices;
+  const hasImageChoices = sp.hasImageChoices;
+
+  const sc = stripTrailingScoreJs(qText);
+  qText = sc.text;
+  const nr = normalizeChoiceSymbolRefsJs(qText, choices);
+  qText = nr.text;
+  const rl = relabelItemSymbolsJs(qText, choices, qid, cfg);
+  qText = rl.text;
+  choices = rl.choices;
+  if (rl.error) errors.push(rl.error);
+
+  const transforms = [];
+  for (const rec of rl.records) {
+    transforms.push({ kind: "relabel", label: "項目記号置換", detail: `${rec.original} → ${rec.normalized}`, reason: rec.reason || "" });
+  }
+  for (const rec of nr.records) {
+    transforms.push({ kind: "choice_ref", label: "選択肢範囲の中立化", detail: `「${rec.original}」→「${rec.normalized}」` });
+  }
+  if (sc.stripped) {
+    transforms.push({ kind: "score", label: "配点表記を自動除去", detail: sc.stripped });
+  }
+  if (figCount > 0) {
+    transforms.push({ kind: "figure_note", label: "図版注記行を自動除去", detail: `${figCount}行` });
+  }
+  if (stripExpApplied) {
+    transforms.push({ kind: "strip_explanation", label: "後続解説行を自動除去", detail: "strip_trailing_explanation" });
+  }
+
+  const reqSpec = cfg.media_required_questions;
+  const optSpec = cfg.media_optional_questions;
+  const ctxSpec = cfg.context_dependent_questions;
+  let mediaDecision = null;
+  if ((Array.isArray(reqSpec) && reqSpec.includes(qid)) || (reqSpec && typeof reqSpec === "object" && Object.hasOwn(reqSpec, qid))) {
+    mediaDecision = "required";
+  } else if (Array.isArray(optSpec) && optSpec.includes(qid)) {
+    mediaDecision = "optional";
+  } else if (/図版必須|\[media:required\]|テキスト単独不可/.test(cleanNote)) {
+    mediaDecision = "required";
+  } else if (/図版不要|\[media:optional\]|テキスト単独可/.test(cleanNote)) {
+    mediaDecision = "optional";
+  }
+  const hasContextDep = (
+    (Array.isArray(ctxSpec) && ctxSpec.includes(qid)) ||
+    (ctxSpec && typeof ctxSpec === "object" && Object.hasOwn(ctxSpec, qid)) ||
+    /前問参照|\[context:required\]|前問依存/.test(cleanNote)
+  );
+
+  if (hasImageChoices) warnings.push("図版選択肢のためテキスト単独出題から自動除外されます");
+  else if (body.includes("〔図版") && mediaDecision !== "required" && mediaDecision !== "optional") {
+    warnings.push("図版注記あり（図版必須／図版不要の判定が必要）");
+  }
+  if (choices.some(c => c.text.includes("解説") || c.text.includes("正解") || c.text.includes("\n"))) {
+    warnings.push("選択肢に改行・解説・正解混入の疑いがあります");
+  }
+  if (!qText) errors.push("問題文が空です");
+  if (choices.length < 2 || choices.length > 10) errors.push(`選択肢が2〜10択の範囲外です (${choices.length}件)`);
+
+  const seenLbl = new Set();
+  for (const ch of choices) {
+    if (!ch.label || !ch.text) errors.push("空の選択肢または記号があります");
+    else if (seenLbl.has(ch.label)) errors.push(`選択肢記号が重複しています (${ch.label})`);
+    seenLbl.add(ch.label);
+  }
+
+  res.symbol_conflict = detectSymbolConflictsJs(qText, choices, choices.length || expectedChoicesOf(bookObj) || 4);
+  res.transforms = transforms;
+  res.n_choices = choices.length;
+  res.warnings = warnings;
+  res.errors = errors;
+
+  if (qText && choices.length >= 2 && choices.length <= 10) {
+    const letters = ALL_LETTERS.slice(0, choices.length);
+    const lines = [qText];
+    const labels = {};
+    for (let i = 0; i < choices.length; i++) {
+      const l = letters[i];
+      labels[l] = choices[i].label;
+      lines.push(`${l}. ${choices[i].text}`);
+    }
+    const sysP = systemPromptJs(region, choices.length);
+    const usrP = [...lines, "Answer:"].join("\n");
+    res.original_labels = labels;
+    res.system_prompt = sysP;
+    res.user_prompt = usrP;
+    res.messages = [
+      { role: "system", content: sysP },
+      { role: "user", content: usrP },
+    ];
+  }
+
+  if (errors.length) {
+    res.status_kind = "error";
+    res.status_label = `エラー (${errors.length}件)`;
+  } else if (hasImageChoices) {
+    res.status_kind = "skipped";
+    res.skip_reason = "image_choices";
+    res.status_label = "単独評価スキップ（図版選択肢）";
+  } else if (mediaDecision === "required") {
+    res.status_kind = "skipped";
+    res.skip_reason = "media_required";
+    res.status_label = "単独評価スキップ（図版必須）";
+  } else if (hasContextDep) {
+    res.status_kind = "skipped";
+    res.skip_reason = "context_dependent";
+    res.status_label = "単独評価スキップ（前問参照）";
+  } else {
+    res.status_kind = "evaluable";
+    res.status_label = `出題対象 (${choices.length}択)`;
+  }
+  return res;
+}
+
+function renderMobilePromptPreview(res) {
+  const box = $("prompt-preview");
+  box.replaceChildren();
+  const makeBadge = (txt, cls) => {
+    const sp = document.createElement("span");
+    sp.className = "pp-badge " + cls;
+    sp.textContent = txt;
+    return sp;
+  };
+
+  const head = document.createElement("div");
+  head.className = "pp-head";
+  const stCls = res.status_kind === "evaluable"
+    ? "is-ok"
+    : res.status_kind === "skipped"
+      ? "is-skip"
+      : res.status_kind === "excluded" || res.status_kind === "not_question"
+        ? "is-excl"
+        : "is-err";
+  head.append(makeBadge(res.status_label, stCls));
+  if (res.question_id) head.append(makeBadge(res.question_id, "is-muted"));
+  if (res.manifest_matched && res.manifest_name) {
+    head.append(makeBadge(res.manifest_name, "is-muted"));
+  } else if (res.applicable) {
+    head.append(makeBadge("マニフェスト未同梱（仮メタ）", "is-warn"));
+  }
+  if (res.user_prompt) {
+    const cpBtn = document.createElement("button");
+    cpBtn.type = "button";
+    cpBtn.className = "mini-btn";
+    cpBtn.style.marginLeft = "auto";
+    cpBtn.textContent = "コピー";
+    cpBtn.onclick = async () => {
+      try {
+        await writeClipboard(res.user_prompt);
+        showToast("出題本文をコピーしました");
+      } catch {
+        showToast("コピーに失敗しました", true);
+      }
+    };
+    head.append(cpBtn);
+  }
+  box.append(head);
+
+  if (res.status_kind === "excluded") {
+    const b = document.createElement("div");
+    b.className = "pp-box";
+    b.textContent = `非設問除外（理由: ${res.skip_reason || "非設問除外"}）のためデータセット対象外です。`;
+    box.append(b);
+    return;
+  }
+
+  if (res.errors.length) {
+    const eb = document.createElement("div");
+    eb.className = "pp-box is-error";
+    const t = document.createElement("div");
+    t.className = "pp-box-title";
+    t.textContent = "❌ 変換・検証エラー";
+    const ul = document.createElement("ul");
+    ul.className = "pp-list";
+    for (const e of res.errors) {
+      const li = document.createElement("li");
+      li.textContent = e;
+      ul.append(li);
+    }
+    eb.append(t, ul);
+    box.append(eb);
+  }
+
+  if (res.symbol_conflict?.has_conflict) {
+    const cf = res.symbol_conflict;
+    const cb = document.createElement("div");
+    cb.className = "pp-box is-conflict";
+    const t = document.createElement("div");
+    t.className = "pp-box-title";
+    t.textContent = `⚠ 記号衝突アラート：${cf.symbols.join(" / ")} が残存（選択肢 ${cf.choice_letters} と衝突注意）`;
+    cb.append(t);
+    if (cf.matches.length) {
+      const d = document.createElement("div");
+      d.textContent = `検出例: ${cf.matches.join(" , ")}`;
+      cb.append(d);
+    }
+    box.append(cb);
+  }
+
+  if (res.transforms.length) {
+    const tb = document.createElement("div");
+    tb.className = "pp-box is-transform";
+    const t = document.createElement("div");
+    t.className = "pp-box-title";
+    t.textContent = `✓ 自動変換（${res.transforms.length}件）`;
+    const ul = document.createElement("ul");
+    ul.className = "pp-list";
+    for (const tr of res.transforms) {
+      const li = document.createElement("li");
+      li.textContent = `${tr.label}：${tr.detail}`;
+      ul.append(li);
+    }
+    tb.append(t, ul);
+    box.append(tb);
+  }
+
+  if (res.warnings.length) {
+    const wb = document.createElement("div");
+    wb.className = "pp-box is-conflict";
+    const ul = document.createElement("ul");
+    ul.className = "pp-list";
+    for (const w of res.warnings) {
+      const li = document.createElement("li");
+      li.textContent = "⚠ " + w;
+      ul.append(li);
+    }
+    wb.append(ul);
+    box.append(wb);
+  }
+
+  if (res.user_prompt) {
+    const card = document.createElement("div");
+    card.className = "pp-user-card";
+    const uh = document.createElement("div");
+    uh.className = "pp-user-head";
+    uh.textContent = res.status_kind === "skipped"
+      ? "user メッセージ（参考：単独評価スキップ対象）"
+      : "user メッセージ（本番 LLM 入力）";
+    const pre = document.createElement("pre");
+    pre.className = "pp-user-pre";
+    pre.textContent = res.user_prompt;
+    card.append(uh, pre);
+    const keys = Object.keys(res.original_labels || {});
+    if (keys.length) {
+      const mapRow = document.createElement("div");
+      mapRow.className = "pp-label-map";
+      for (const k of keys) {
+        const chip = document.createElement("span");
+        chip.className = "pp-label-chip";
+        chip.textContent = `${k} ← ${res.original_labels[k]}`;
+        mapRow.append(chip);
+      }
+      card.append(mapRow);
+    }
+    box.append(card);
+  }
+
+  if (res.system_prompt) {
+    const det = document.createElement("details");
+    det.className = "pp-details";
+    const sum = document.createElement("summary");
+    sum.textContent = `system プロンプト（${res.region} / ${res.n_choices}択）`;
+    const pre = document.createElement("pre");
+    pre.textContent = res.system_prompt;
+    det.append(sum, pre);
+    box.append(det);
+  }
 }
 
 function validateBeforeSave(body, note, status, kind) {
@@ -1113,13 +1701,27 @@ function renderLiveMeta() {
   const draftBody = $("body").value;
   const draftNote = $("note").value;
   const liveUnit = { ...u, body: draftBody, note: draftNote, body_edited: draftBody !== (u.base_body ?? u.body) };
-  const inspected = inspectUnitWarnings(liveUnit, !!b.strip_trailing_explanation, expectedChoicesOf(b));
+  const inspected = inspectUnitWarnings(liveUnit, !!b.strip_trailing_explanation, expectedChoicesOf(b), b);
   const liveTag = detectNoteTag(draftNote);
   const hasMediaTag = liveTag === "図版必須" || liveTag === "図版不要" || liveTag === "非設問除外";
   const needsFigureTag = u.kind === "question" && draftBody.includes("〔図版") && !hasMediaTag;
 
+  const isQuestion = u.kind === "question";
+  const showPrompt = isQuestion && state.promptViewMode;
+  $("sheet-mode-bar").hidden = !isQuestion;
+  $("mode-orig-btn").setAttribute("aria-selected", String(!showPrompt));
+  $("mode-prompt-btn").setAttribute("aria-selected", String(showPrompt));
+
   renderAuditBox(liveUnit);
-  renderPreview(draftBody, u, !!b.strip_trailing_explanation);
+  if (showPrompt) {
+    $("preview").hidden = true;
+    $("prompt-preview").hidden = false;
+    renderMobilePromptPreview(buildPromptPreviewJs(b, liveUnit, draftBody, draftNote, liveUnit.status));
+  } else {
+    $("preview").hidden = false;
+    $("prompt-preview").hidden = true;
+    renderPreview(draftBody, u, !!b.strip_trailing_explanation);
+  }
   renderDiff(u.body, draftBody);
 
   $("sheet").classList.toggle("needs-figure-tag", needsFigureTag);
@@ -2079,6 +2681,16 @@ function bindEvents() {
     applyVisualAids();
     renderLiveMeta();
     saveMeta();
+  };
+  $("mode-orig-btn").onclick = () => {
+    if (!state.promptViewMode) return;
+    state.promptViewMode = false;
+    renderLiveMeta();
+  };
+  $("mode-prompt-btn").onclick = () => {
+    if (state.promptViewMode) return;
+    state.promptViewMode = true;
+    renderLiveMeta();
   };
 
   $("discard-unit-btn").onclick = async () => {

@@ -432,6 +432,30 @@ button:disabled{opacity:.42;cursor:default}
   gap:5px 6px;
   margin:0 0 8px;
 }
+.sheet-mode-bar{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  padding:2px;
+  margin:0 0 8px;
+  border-radius:8px;
+  background:#edf2f1;
+  border:1px solid var(--line);
+}
+.mode-tab{
+  border:0;
+  border-radius:6px;
+  background:transparent;
+  color:var(--muted);
+  padding:3px 10px;
+  font-size:12px;
+  font-weight:600;
+}
+.mode-tab[aria-selected="true"]{
+  background:#fff;
+  color:var(--teal);
+  box-shadow:0 1px 2px rgba(10,34,38,.12);
+}
 .sheet-meta-bar #discard-unit-btn{
   margin-left:auto;
 }
@@ -997,3 +1021,29 @@ th{background:#f4f8f7}
 .key-raw-details{margin-top:10px;font-size:12px;color:var(--muted)}
 .key-raw-details summary{cursor:pointer;padding:4px 0}
 .key-raw-details pre{margin:5px 0 0;padding:7px 8px;background:#f4f7f6;border:1px solid #dbe5e4;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:11.5px;max-height:200px;overflow:auto}
+
+/* 本番 LLM 出題プロンプト確認 */
+.prompt-preview{font-family:-apple-system,"Hiragino Sans",sans-serif;font-size:13px;line-height:1.5}
+.pp-head{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:7px 9px;border-radius:9px;background:#f0f7f6;border:1px solid #bfd7d3;margin-bottom:8px}
+.pp-badge{display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}
+.pp-badge.is-ok{background:#d7f3e9;color:#065f46;border:1px solid #8fd3be}
+.pp-badge.is-skip{background:#ede9fe;color:#4c1d95;border:1px solid #c4b5fd}
+.pp-badge.is-excl{background:#ebeff0;color:#4a5e63;border:1px solid #c6d2d4}
+.pp-badge.is-err{background:#fde9e4;color:#9b2c1a;border:1px solid #e4a396}
+.pp-badge.is-warn{background:#ffe8c7;color:#8a3c00;border:1px solid #e5a95c}
+.pp-badge.is-muted{background:#eef3f2;color:var(--muted);border:1px solid #d0dbdc;font-weight:500}
+.pp-box{margin:0 0 8px;padding:7px 9px;border-radius:8px;border:1px solid #d6e2e0;background:#f8fbfa;font-size:12px}
+.pp-box.is-conflict{border-color:#e5a95c;background:#fff8eb;color:#6e3200}
+.pp-box.is-error{border-color:#e4a396;background:#fff3f0;color:#8c2212}
+.pp-box.is-transform{border-color:#9bc4be;background:#f0faf7;color:#0f4c45}
+.pp-box-title{font-weight:700;margin-bottom:3px}
+.pp-list{margin:3px 0 0;padding-left:16px}
+.pp-list li+li{margin-top:2px}
+.pp-user-card{border:1px solid #c9dad7;border-radius:9px;background:#fff;overflow:hidden;margin-bottom:8px}
+.pp-user-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;background:#f4f8f7;border-bottom:1px solid #dbe5e4;font-size:11px;color:var(--muted)}
+.pp-user-pre{margin:0;padding:10px 11px;background:#fff;font:15px/1.85 "Hiragino Mincho ProN","YuMincho",serif;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+.pp-label-map{display:flex;flex-wrap:wrap;gap:4px;padding:5px 8px;background:#f9fbfb;border-top:1px solid #e6eeed;font-size:11px;color:var(--muted)}
+.pp-label-chip{padding:1px 6px;border-radius:999px;background:#e6f5ef;color:#005a4d;border:1px solid #b5dcd3;font-family:monospace;font-weight:600}
+.pp-details{margin-top:7px;border:1px solid #dbe5e4;border-radius:8px;background:#f8fbfa;padding:5px 8px;font-size:12px}
+.pp-details summary{cursor:pointer;font-weight:600;color:var(--muted)}
+.pp-details pre{margin:5px 0 0;padding:7px 8px;background:#fff;border:1px solid #dbe5e4;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:11.5px;max-height:180px;overflow:auto}
