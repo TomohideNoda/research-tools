@@ -2,9 +2,17 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v13";
+const APP_VERSION = "v14";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
+const MAX_CUSTOM_SNIPPETS = 24;
+const MAX_SNIPPET_LEN = 40;
+const BRACKET_PAIRS = [
+  ["（", "）"], ["(", ")"], ["「", "」"], ["『", "』"],
+  ["［", "］"], ["[", "]"], ["〔", "〕"], ["〈", "〉"],
+  ["《", "》"], ["｛", "｝"], ["{", "}"], ["【", "】"],
+  ["＜", "＞"], ["<", ">"], ["“", "”"], ["‘", "’"]
+];
 
 const CHOICE_RE = /^- ([^\s　]+)[　 ]+(.+)$/;
 const IMAGE_CHOICE_RE = /^[①②③④⑤⑥⑦⑧⑨⑩](?:[\s　]+[①②③④⑤⑥⑦⑧⑨⑩])+$/;
@@ -34,11 +42,14 @@ const state = {
   hlMode: false,
   rulerMode: false,
   rulerPct: 38,
-  ttsRate: 1.2
+  ttsRate: 1.2,
+  snippets: [],
+  managingSnippets: false
 };
 let ttsActive = false;
 let ttsSeq = 0;
 let copyRefTimer = null;
+let capturedBodySelection = "";
 
 // ---------------- IndexedDB ----------------
 function openDB() {
@@ -72,11 +83,23 @@ async function dbSet(key, value) {
     tx.onerror = () => reject(tx.error);
   });
 }
-async function dbClear() {
+async function dbDelete(key) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction("kv", "readwrite");
-    tx.objectStore("kv").clear();
+    tx.objectStore("kv").delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+async function dbClearPackData() {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("kv", "readwrite");
+    const store = tx.objectStore("kv");
+    store.delete("pack");
+    store.delete("edits");
+    store.delete("meta");
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -1210,6 +1233,11 @@ function renderCurrentUnit(resetScroll = true) {
   $("note").value = u.note;
   $("editor").hidden = true;
   $("edit-btn").textContent = "編集";
+  closeCustomAddForm();
+  if (state.managingSnippets) {
+    state.managingSnippets = false;
+    renderCustomSnippets();
+  }
 
   state.full = !u.crop;
   renderImages(b, u);
@@ -1751,6 +1779,194 @@ function setupSplitter() {
 }
 
 // ---------------- イベント結線 ----------------
+function normalizeSnippets(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of rawList) {
+    if (typeof item !== "string") continue;
+    if (!item || /[\r\n]/.test(item)) continue;
+    if (Array.from(item).length > MAX_SNIPPET_LEN) continue;
+    if (seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+    if (out.length >= MAX_CUSTOM_SNIPPETS) break;
+  }
+  return out;
+}
+
+function findBracketPair(snippet) {
+  const chars = Array.from(snippet);
+  if (chars.length < 2) return null;
+  const open = chars[0];
+  const close = chars[chars.length - 1];
+  const matched = BRACKET_PAIRS.some(([o, c]) => o === open && c === close);
+  if (!matched) return null;
+  const inner = chars.slice(1, -1).join("");
+  if (!/^[ \u3000]*$/.test(inner)) return null;
+  return { open, close, hasInner: chars.length > 2 };
+}
+
+function snippetDisplayLabel(snippet) {
+  if (snippet === "\u3000") return "全角空白";
+  if (snippet === " ") return "半角空白";
+  if (/^[ \u3000]+$/.test(snippet)) {
+    return snippet.replace(/\u3000/g, "␣").replace(/ /g, "␠");
+  }
+  return snippet;
+}
+
+async function saveSnippets() {
+  try {
+    await dbSet("snippets", state.snippets);
+  } catch {}
+}
+
+function insertCustomSnippet(snippet) {
+  const el = $("body");
+  const start = el.selectionStart ?? el.value.length;
+  const end = el.selectionEnd ?? el.value.length;
+  const sel = el.value.slice(start, end);
+  const pair = findBracketPair(snippet);
+  let text = snippet;
+  let cur = start + snippet.length;
+  if (pair) {
+    if (sel.trim()) {
+      text = pair.open + sel + pair.close;
+      cur = start + text.length;
+    } else if (!pair.hasInner) {
+      cur = start + pair.open.length;
+    }
+  }
+  el.setRangeText(text, start, end, "end");
+  el.focus();
+  el.setSelectionRange(cur, cur);
+  renderLiveMeta();
+}
+
+function renderCustomSnippets() {
+  const tools = $("custom-tools");
+  const list = $("custom-snippet-list");
+  const addBtn = $("custom-add-toggle");
+  const manageBtn = $("custom-manage-btn");
+  if (!tools || !list || !addBtn || !manageBtn) return;
+
+  if (!state.snippets.length) state.managingSnippets = false;
+  const hasItems = state.snippets.length > 0;
+  tools.classList.toggle("is-managing", state.managingSnippets);
+  addBtn.textContent = hasItems ? "＋" : "＋ よく使う文字";
+  addBtn.title = hasItems ? "よく使う記号・短文を追加" : "よく使う記号・短文を登録";
+  manageBtn.hidden = !hasItems;
+  manageBtn.setAttribute("aria-pressed", String(state.managingSnippets));
+  manageBtn.textContent = state.managingSnippets ? "完了" : "整理";
+
+  list.replaceChildren();
+  state.snippets.forEach((snip, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mini-btn custom-snippet-btn";
+    const lbl = snippetDisplayLabel(snip);
+    btn.append(lbl);
+    if (state.managingSnippets) {
+      const x = document.createElement("span");
+      x.className = "custom-del-x";
+      x.setAttribute("aria-hidden", "true");
+      x.textContent = "×";
+      btn.append(x);
+      btn.title = `「${lbl}」を削除`;
+      btn.setAttribute("aria-label", `${lbl} を削除`);
+      btn.onclick = () => removeCustomSnippet(idx);
+    } else {
+      const pair = findBracketPair(snip);
+      btn.title = pair
+        ? `「${lbl}」を挿入（選択文字があれば囲む）`
+        : `「${lbl}」を挿入`;
+      btn.onclick = () => insertCustomSnippet(snip);
+    }
+    list.append(btn);
+  });
+}
+
+function readCurrentBodySelection() {
+  const el = $("body");
+  if (!el) return "";
+  const start = el.selectionStart ?? 0;
+  const end = el.selectionEnd ?? 0;
+  if (end <= start) return "";
+  const sel = el.value.slice(start, end);
+  if (!sel || /[\r\n]/.test(sel) || Array.from(sel).length > MAX_SNIPPET_LEN) return "";
+  return sel;
+}
+
+function openCustomAddForm(prefill = "") {
+  const form = $("custom-add-form");
+  const input = $("custom-snippet-input");
+  const toggle = $("custom-add-toggle");
+  if (!form || !input || !toggle) return;
+  if (state.managingSnippets) {
+    state.managingSnippets = false;
+    renderCustomSnippets();
+  }
+  form.hidden = false;
+  toggle.setAttribute("aria-expanded", "true");
+  input.value = prefill;
+  input.focus();
+  if (prefill) input.select();
+}
+
+function closeCustomAddForm() {
+  const form = $("custom-add-form");
+  const input = $("custom-snippet-input");
+  const toggle = $("custom-add-toggle");
+  if (!form || !input || !toggle) return;
+  form.hidden = true;
+  toggle.setAttribute("aria-expanded", "false");
+  input.value = "";
+  capturedBodySelection = "";
+}
+
+async function addCustomSnippet() {
+  const input = $("custom-snippet-input");
+  const raw = input.value;
+  if (!raw) {
+    showToast("登録する記号・短文を入力してください", true);
+    input.focus();
+    return;
+  }
+  if (/[\r\n]/.test(raw)) {
+    showToast("改行は登録できません", true);
+    input.focus();
+    return;
+  }
+  if (Array.from(raw).length > MAX_SNIPPET_LEN) {
+    showToast(`${MAX_SNIPPET_LEN}文字以内で入力してください`, true);
+    input.focus();
+    return;
+  }
+  if (state.snippets.includes(raw)) {
+    showToast(`「${snippetDisplayLabel(raw)}」はすでに登録されています`);
+    closeCustomAddForm();
+    return;
+  }
+  if (state.snippets.length >= MAX_CUSTOM_SNIPPETS) {
+    showToast(`登録上限（${MAX_CUSTOM_SNIPPETS}件）に達しています。不要な項目を整理してください`, true);
+    return;
+  }
+  state.snippets.push(raw);
+  await saveSnippets();
+  renderCustomSnippets();
+  closeCustomAddForm();
+  showToast(`「${snippetDisplayLabel(raw)}」を登録しました`);
+}
+
+async function removeCustomSnippet(idx) {
+  if (idx < 0 || idx >= state.snippets.length) return;
+  const removed = state.snippets.splice(idx, 1)[0];
+  await saveSnippets();
+  renderCustomSnippets();
+  showToast(`「${snippetDisplayLabel(removed)}」を削除しました`);
+}
+
 function insertMarkup(kind) {
   const el = $("body");
   const start = el.selectionStart ?? el.value.length;
@@ -1892,6 +2108,12 @@ function bindEvents() {
     if (open) {
       $("body").focus();
       $("editor").scrollIntoView({ block: "nearest" });
+    } else {
+      closeCustomAddForm();
+      if (state.managingSnippets) {
+        state.managingSnippets = false;
+        renderCustomSnippets();
+      }
     }
   };
   $("unwrap-btn").onclick = () => {
@@ -1920,6 +2142,40 @@ function bindEvents() {
 
   document.querySelectorAll("[data-insert]").forEach(btn => {
     btn.onclick = () => insertMarkup(btn.dataset.insert);
+  });
+  $("custom-add-toggle").addEventListener("pointerdown", () => {
+    capturedBodySelection = readCurrentBodySelection();
+  });
+  $("custom-add-toggle").onclick = () => {
+    if ($("custom-add-form").hidden) {
+      const sel = capturedBodySelection || readCurrentBodySelection();
+      capturedBodySelection = "";
+      openCustomAddForm(sel);
+    } else {
+      closeCustomAddForm();
+    }
+  };
+  $("custom-manage-btn").onclick = () => {
+    if (!state.snippets.length) return;
+    closeCustomAddForm();
+    state.managingSnippets = !state.managingSnippets;
+    renderCustomSnippets();
+  };
+  $("custom-snippet-save").onclick = () => addCustomSnippet();
+  $("custom-snippet-cancel").onclick = () => {
+    closeCustomAddForm();
+    $("body").focus();
+  };
+  $("custom-snippet-input").addEventListener("keydown", e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addCustomSnippet();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeCustomAddForm();
+      $("body").focus();
+    }
   });
   document.querySelectorAll("[data-tag]").forEach(btn => {
     btn.onclick = () => toggleTag(btn.dataset.tag);
@@ -1963,8 +2219,9 @@ function bindEvents() {
   };
   $("update-app-btn").onclick = updateApp;
   $("clear-pack-btn").onclick = async () => {
-    if (!confirm("端末内に保存されているパックと編集履歴をすべて消去しますか？")) return;
-    await dbClear();
+    const note = state.snippets.length ? "（カスタム挿入ボタンは保持されます）" : "";
+    if (!confirm(`端末内に保存されているパックと編集履歴をすべて消去しますか？${note}`)) return;
+    await dbClearPackData();
     state.pack = null;
     state.edits = {};
     state.bookId = null;
@@ -2038,7 +2295,13 @@ async function init() {
   bindEvents();
   registerSW();
   try {
-    const [pack, edits, meta] = await Promise.all([dbGet("pack"), dbGet("edits"), dbGet("meta")]);
+    const [pack, edits, meta, snippets] = await Promise.all([
+      dbGet("pack"),
+      dbGet("edits"),
+      dbGet("meta"),
+      dbGet("snippets")
+    ]);
+    state.snippets = normalizeSnippets(snippets);
     if (meta) {
       state.bookId = meta.bookId || null;
       state.unitId = meta.unitId || null;
@@ -2063,6 +2326,7 @@ async function init() {
   }
   applyLayout();
   applyVisualAids();
+  renderCustomSnippets();
   renderCurrentUnit();
 }
 

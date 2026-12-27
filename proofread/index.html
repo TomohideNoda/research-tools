@@ -108,6 +108,16 @@
             <button type="button" class="mini-btn" data-insert="unclear">〔判読保留〕</button>
             <button id="reset-body" type="button" class="mini-btn danger-text" hidden>戻す</button>
           </div>
+          <div id="custom-tools" class="custom-tools" aria-label="カスタム挿入ボタン">
+            <div id="custom-snippet-list" class="custom-snippet-list"></div>
+            <button id="custom-add-toggle" type="button" class="mini-btn custom-add-btn" aria-expanded="false" title="よく使う記号・短文を登録">＋ よく使う文字</button>
+            <button id="custom-manage-btn" type="button" class="mini-btn custom-manage-btn" aria-pressed="false" hidden title="カスタムボタンの削除モードを切替">整理</button>
+          </div>
+          <div id="custom-add-form" class="custom-add-form" hidden>
+            <input id="custom-snippet-input" type="text" maxlength="40" placeholder="記号・短文（例: □、（　））" autocomplete="off" autocapitalize="off">
+            <button id="custom-snippet-save" type="button" class="mini-btn accent">追加</button>
+            <button id="custom-snippet-cancel" type="button" class="mini-btn" aria-label="閉じる">✕</button>
+          </div>
           <textarea id="body" rows="6" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
           <div id="diff" class="diff" hidden>
             <div class="diff-label">変更箇所（保存前 → 編集後）</div>
@@ -224,6 +234,7 @@
         <li><strong>オレンジ帯</strong>：選択肢の継続行。改行ズレなら「結合」、解説混入なら「編集」で削除</li>
         <li><strong>グレー帯</strong>：自動除去対象のため原稿に残したままでOK</li>
         <li><strong>スマホで大変な修正</strong>：<code>PCで修正</code> を付けて「保留」か「修正要」で飛ばす</li>
+        <li><strong>カスタム挿入</strong>：編集画面の <code>＋ よく使う文字</code> で頻出の記号・短文を登録（選択文字をそのまま取り込み可、対括弧は選択文字を自動で囲む）</li>
         <li><strong>AI相談用IDコピー</strong>：ツールバーの <code>📋 ID</code> で <code>冊子ID / 固定ID（設問）</code> をクリップボードへコピー</li>
       </ul>
     </div>
