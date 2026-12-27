@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v16";
+const APP_VERSION = "v17";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -945,6 +945,8 @@ function validateBeforeSave(body, note, status, kind) {
 }
 
 // ---------------- 折り返し結合 ----------------
+const UNWRAP_ITEM_HEAD_RE = /^(?:[Ａ-ＺA-Z][　 \s.．・:：）)]|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ][　 \s.．・:：）)]|[アイウエオカキクケコ][.．・:：）)]|[（(][0-9０-９ア-ンa-zA-Zａ-ｚＡ-Ｚ][）)]|[①-⑳]|[0-9０-９]{1,2}(?:[　 \s]+[ぁ-んァ-ヶ一-龥「『（(A-Za-zＡ-Ｚ]|[．.・:：]))/;
+const UNWRAP_SENTENCE_END_RE = /[。．？！?!：:]$/;
 function joinLinePair(prev, next) {
   return /[A-Za-z0-9]$/.test(prev) && /^[A-Za-z0-9]/.test(next)
     ? prev + " " + next
@@ -959,12 +961,14 @@ function isStructuralLine(line) {
   if (/^[-*+・●◆■□▶▷※]/.test(s)) return true;
   if (IMAGE_CHOICE_RE.test(s)) return true;
   if (/^(?:正解|解説|解答|【|《|＜)/.test(s)) return true;
+  if (UNWRAP_ITEM_HEAD_RE.test(s)) return true;
   return false;
 }
 function unwrapLines(body, stripExp) {
   const out = [];
   let inChoices = false;
   let lastWasChoice = false;
+  let joinedAny = false;
   for (const rawLine of body.split("\n")) {
     const line = rawLine.trimEnd();
     if (!line.trim()) {
@@ -979,21 +983,23 @@ function unwrapLines(body, stripExp) {
       continue;
     }
     if (inChoices) {
-      if (!stripExp && lastWasChoice && !isStructuralLine(line) && out.length) {
+      if (!stripExp && lastWasChoice && out.length && !isStructuralLine(line) && !UNWRAP_SENTENCE_END_RE.test(out[out.length - 1])) {
         out[out.length - 1] = joinLinePair(out[out.length - 1], line.trim());
+        joinedAny = true;
       } else {
         out.push(line);
         lastWasChoice = false;
       }
       continue;
     }
-    if (out.length && out[out.length - 1] !== "" && !isStructuralLine(line) && !isStructuralLine(out[out.length - 1])) {
+    if (out.length && out[out.length - 1] !== "" && !UNWRAP_SENTENCE_END_RE.test(out[out.length - 1]) && !isStructuralLine(line) && !isStructuralLine(out[out.length - 1])) {
       out[out.length - 1] = joinLinePair(out[out.length - 1], line.trim());
+      joinedAny = true;
     } else {
       out.push(line);
     }
   }
-  return out.join("\n");
+  return joinedAny ? out.join("\n") : body;
 }
 
 // ---------------- プレビュー描画・第二の目・TTS・視覚補助 ----------------
