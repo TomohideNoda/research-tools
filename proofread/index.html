@@ -85,17 +85,19 @@
       <div id="text-toolbar" class="text-toolbar">
         <span id="kind-pill" class="kind-pill">問題</span>
         <button id="copy-ref-btn" type="button" class="mini-btn ref-btn" title="AI相談用に冊子ID・固定IDをコピー" aria-label="AI相談用に冊子ID・固定IDをコピー" hidden>📋 ID</button>
-        <span id="warn-pills" class="pill-row"></span>
         <span class="grow"></span>
         <button id="tts-btn" type="button" class="mini-btn" aria-pressed="false" title="音声で読み上げ（目はPDFに固定）">🔊</button>
         <button id="tts-rate" type="button" class="mini-btn" title="読み上げ速度">1.2x</button>
         <button id="hl-btn" type="button" class="mini-btn" aria-pressed="false" title="数字・否定語・括弧・異常空白を強調">強調</button>
-        <button id="discard-unit-btn" type="button" class="mini-btn danger-text" title="この問のモバイルでの変更をすべて破棄して元に戻す" hidden>変更を破棄</button>
         <button id="unwrap-btn" type="button" class="mini-btn" title="折り返し改行を結合">結合</button>
         <button id="edit-btn" type="button" class="mini-btn accent">編集</button>
       </div>
 
       <div id="sheet" class="sheet">
+        <div id="sheet-meta-bar" class="sheet-meta-bar" hidden>
+          <span id="warn-pills" class="pill-row"></span>
+          <button id="discard-unit-btn" type="button" class="mini-btn danger-text" title="この問のモバイルでの変更をすべて破棄して元に戻す" hidden>変更を破棄</button>
+        </div>
         <div id="audit-box" class="audit-box" hidden></div>
         <div id="preview" class="preview"></div>
 

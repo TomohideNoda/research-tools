@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v14";
+const APP_VERSION = "v15";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const MAX_CUSTOM_SNIPPETS = 24;
@@ -157,7 +157,7 @@ function renderRefButton(copied = false) {
   }
   btn.hidden = false;
   btn.classList.toggle("copied", copied);
-  btn.textContent = copied ? "✓ コピー済" : `📋 ${u.id}`;
+  btn.textContent = copied ? "✓ 済" : "📋 ID";
   const ref = unitRefText(b, u);
   btn.title = `AI相談用に参照IDをコピー (${ref})`;
   btn.setAttribute("aria-label", `参照IDをコピー: ${ref}`);
@@ -1161,6 +1161,7 @@ function renderLiveMeta() {
   const hasStoredEdit = !!(base && state.edits[b.book]?.[base.id]);
   state.dirtyEdit = draftBody !== u.body || draftNote !== u.note;
   $("discard-unit-btn").hidden = !(state.dirtyEdit || hasStoredEdit);
+  $("sheet-meta-bar").hidden = pills.childElementCount === 0 && $("discard-unit-btn").hidden;
 }
 
 function renderTopProgressMap(bookObj, allUnits, activeId) {

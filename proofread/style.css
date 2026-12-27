@@ -383,11 +383,15 @@ button:disabled{opacity:.42;cursor:default}
   flex:none;
   display:flex;
   align-items:center;
-  gap:6px;
-  padding:5px 10px;
+  gap:4px;
+  padding:5px 8px;
   border-bottom:3px solid var(--line);
   background:#f4f6f7;
   overflow-x:auto;
+}
+.text-toolbar .mini-btn{
+  flex:none;
+  padding:4px 7px;
 }
 .workspace[data-kind="question"] .text-toolbar{border-bottom-color:#10b981}
 .workspace[data-kind="context"] .text-toolbar{border-bottom-color:#cbd5e1}
@@ -420,6 +424,16 @@ button:disabled{opacity:.42;cursor:default}
   overflow:auto;
   -webkit-overflow-scrolling:touch;
   padding:12px 12px 18px;
+}
+.sheet-meta-bar{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:5px 6px;
+  margin:0 0 8px;
+}
+.sheet-meta-bar #discard-unit-btn{
+  margin-left:auto;
 }
 .sheet.needs-figure-tag{
   background:#fffbe6;
