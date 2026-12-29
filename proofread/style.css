@@ -588,6 +588,9 @@ button:disabled{opacity:.42;cursor:default}
 }
 rt{font-size:55%}
 u{text-underline-offset:3px}
+sup,sub{font-size:72%;line-height:0;position:relative;vertical-align:baseline}
+sup{top:-0.4em}
+sub{bottom:-0.22em}
 table{border-collapse:collapse;width:100%;text-align:center;font-size:14px}
 th,td{border:1px solid var(--line);padding:4px 5px}
 th{background:#f4f8f7}

@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v24";
+const APP_VERSION = "v25";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -12,7 +12,7 @@ const KANA_SUGGESTIONS = "アイウエオカキクケコ";
 const QNUM_RE = /(?:問題|問|Q|q|No\.?)\s*([0-9０-９]+)/;
 const TRAILING_SCORE_RE = /[\s　]*[（(]\s*(?:各)?[0-9０-９]+点\s*[）)][\s　]*$/gm;
 const ESCAPED_MARKUP_RE = /\\([\\｜《》【】])/g;
-const UNDERLINE_OR_ESCAPE_RE = /\\([\\｜《》【】])|【((?:\\.|[^【】\n])+)】/gu;
+const INLINE_LEGACY_RE = /\\([\\｜《》【】])|｜((?:\\.|[^｜《》【】\n])+)《((?:\\.|[^｜《》【】\n])+)》|【((?:\\.|[^【】\n])+)】/gu;
 const BRACKET_SYMBOL_RE = /[［\[（(「『〔【]([A-JＡ-Ｊ])[］\]）)」』〕】]/g;
 const LINE_HEAD_FW_RE = /^[\s　]*([Ａ-Ｊ])(?:[\s　．.・：:）)])/gm;
 const LINE_HEAD_HW_RE = /^[\s　]*([A-J])(?:[．.・：:）)]|[\s　]+(?=\S))/gm;
@@ -364,15 +364,24 @@ function unescapeMarkupJs(text) {
   return text.replace(ESCAPED_MARKUP_RE, "$1");
 }
 
-function convertUnderlineMarkupJs(text) {
-  const converted = [];
-  const out = (text || "").replace(UNDERLINE_OR_ESCAPE_RE, (_, esc, inner) => {
+function convertInlineMarkupJs(text) {
+  const convertedUnderlines = [];
+  const convertedRubies = [];
+  const out = (text || "").replace(INLINE_LEGACY_RE, (_, esc, rParent, rReading, uInner) => {
     if (esc !== undefined) return esc;
-    const clean = unescapeMarkupJs(inner);
-    converted.push(clean);
-    return `<u>${clean}</u>`;
+    if (rParent !== undefined) {
+      const parent = unescapeMarkupJs(rParent);
+      const reading = unescapeMarkupJs(rReading);
+      convertedRubies.push([parent, reading]);
+      return `<ruby>${parent}<rt>${reading}</rt></ruby>`;
+    }
+    const sub = convertInlineMarkupJs(uInner);
+    if (sub.convertedRubies.length) convertedRubies.push(...sub.convertedRubies);
+    if (sub.convertedUnderlines.length) convertedUnderlines.push(...sub.convertedUnderlines);
+    convertedUnderlines.push(sub.text);
+    return `<u>${sub.text}</u>`;
   });
-  return { text: out, converted };
+  return { text: out, convertedUnderlines, convertedRubies };
 }
 
 function stripTrailingScoreJs(text) {
@@ -521,15 +530,17 @@ function splitQuestionBodyJs(body, stripExp) {
     }
     if (hasImageChoices) textLines = filtered;
   }
-  const stemConv = convertUnderlineMarkupJs(textLines.join("\n").trim());
+  const stemConv = convertInlineMarkupJs(textLines.join("\n").trim());
   const qText = stemConv.text;
-  const convertedUnderlines = [...stemConv.converted];
+  const convertedUnderlines = [...stemConv.convertedUnderlines];
+  const convertedRubies = [...stemConv.convertedRubies];
   for (const ch of choices) {
-    const chConv = convertUnderlineMarkupJs(ch.text);
+    const chConv = convertInlineMarkupJs(ch.text);
     ch.text = chConv.text;
-    if (chConv.converted.length) convertedUnderlines.push(...chConv.converted);
+    if (chConv.convertedUnderlines.length) convertedUnderlines.push(...chConv.convertedUnderlines);
+    if (chConv.convertedRubies.length) convertedRubies.push(...chConv.convertedRubies);
   }
-  return { qText, choices, hasImageChoices, convertedUnderlines };
+  return { qText, choices, hasImageChoices, convertedUnderlines, convertedRubies };
 }
 
 function detectSymbolConflictsJs(qText, choices, nChoices) {
@@ -669,6 +680,7 @@ function buildPromptPreviewJs(bookObj, unitObj, draftBody, draftNote, draftStatu
   let choices = sp.choices;
   const hasImageChoices = sp.hasImageChoices;
   const convertedUnderlines = sp.convertedUnderlines || [];
+  const convertedRubies = sp.convertedRubies || [];
 
   const sc = stripTrailingScoreJs(qText);
   qText = sc.text;
@@ -711,6 +723,13 @@ function buildPromptPreviewJs(bookObj, unitObj, draftBody, draftNote, draftStatu
       kind: "underline",
       label: "下線記法を <u> タグへ変換",
       detail: convertedUnderlines.map(s => `【${s}】→<u>${s}</u>`).join(" / "),
+    });
+  }
+  if (convertedRubies.length > 0) {
+    transforms.push({
+      kind: "ruby",
+      label: "ルビ記法を <ruby> タグへ変換",
+      detail: convertedRubies.map(([p, r]) => `｜${p}《${r}》→<ruby>${p}<rt>${r}</rt></ruby>`).join(" / "),
     });
   }
   if (sc.stripped) {
@@ -1023,13 +1042,22 @@ function validateBeforeSave(body, note, status, kind) {
   if (/^(?:#{1,3} |<!--|> (?:原典照合|メモ))/m.test(body)) {
     throw new Error("見出し・目印・確認記録は本文に含められません。");
   }
+  const allowedTags = new Set(["<u>", "</u>", "<ruby>", "</ruby>", "<rt>", "</rt>", "<sup>", "</sup>", "<sub>", "</sub>"]);
+  for (const mTag of body.matchAll(/<\/?(?:u|ruby|rt|rp|sup|sub)(?:\s[^>\n]*)?>/gi)) {
+    if (!allowedTags.has(mTag[0])) {
+      throw new Error("インライン記法タグ（<ruby>親<rt>よみ</rt></ruby> / <u> / <sup> / <sub>）の書式を確認してください（大文字・属性・<rp>は不可）。");
+    }
+  }
   const plain = body
     .replace(/\\[\\｜《》【】]/g, "字")
-    .replace(/｜(?:(?!(?:<\/?u>))[^｜《》【】\n])+《(?:(?!(?:<\/?u>))[^｜《》【】\n])+》/g, "字")
-    .replace(/【(?:(?!(?:<\/?u>))[^【】\n])+】/g, "字")
-    .replace(/<u>(?:(?!(?:<\/?u>))[^\n])+<\/u>/g, "字");
-  if (/[｜《》【】]|<\/?[uU]>/.test(plain)) {
-    throw new Error("ルビや下線（<u>…</u> / 【…】）の記号に過不足があります。記号自体は直前に \\ を付けます。");
+    .replace(/<ruby>(?:(?!<\/?(?:u|ruby|rt|rp|sup|sub)>)[^\n])+<rt>(?:(?!<\/?(?:u|ruby|rt|rp|sup|sub)>)[^\n])+<\/rt><\/ruby>/g, "字")
+    .replace(/｜(?:(?!<\/?(?:u|ruby|rt|rp|sup|sub)>)[^｜《》【】\n])+《(?:(?!<\/?(?:u|ruby|rt|rp|sup|sub)>)[^｜《》【】\n])+》/g, "字")
+    .replace(/<sup>(?:(?!<\/?(?:u|ruby|rt|rp|sup|sub)>)[^\n])+<\/sup>/g, "字")
+    .replace(/<sub>(?:(?!<\/?(?:u|ruby|rt|rp|sup|sub)>)[^\n])+<\/sub>/g, "字")
+    .replace(/【(?:(?!<\/?(?:u|ruby|rt|rp|sup|sub)>)[^【】\n])+】/g, "字")
+    .replace(/<u>(?:(?!<\/?(?:u|ruby|rt|rp|sup|sub)>)[^\n])+<\/u>/g, "字");
+  if (/[｜《》【】]|<\/?(?:u|ruby|rt|rp|sup|sub)>/.test(plain)) {
+    throw new Error("ルビ・下線・上付き・下付きの記法（<ruby>親<rt>よみ</rt></ruby> / <u> / <sup> / <sub> / 旧｜《》・【】）に過不足があります。記号自体は直前に \\ を付けます。");
   }
   if (kind === "key") {
     const lines = body.split("\n");
@@ -1211,14 +1239,14 @@ function appendStyledText(node, text, baseOffset, diffInfo) {
 }
 
 function inline(node, text, baseOffset = -1, diffInfo = null) {
-  const parts = /\\([\\｜《》【】])|｜([^｜《》【】\n]+)《([^｜《》【】\n]+)》|【((?:\\.|[^【】\n])+)】|<u>((?:(?!<\/?u>)[^\n])+)<\/u>/gu;
+  const parts = /\\([\\｜《》【】])|｜([^｜《》【】\n]+)《([^｜《》【】\n]+)》|<ruby>((?:(?!<\/?(?:ruby|rt)\b)[^\n])+)<rt>((?:(?!<\/?(?:ruby|rt)\b)[^\n])*)<\/rt><\/ruby>|<sup>((?:(?!<\/?sup\b)[^\n])+)<\/sup>|<sub>((?:(?!<\/?sub\b)[^\n])+)<\/sub>|【((?:\\.|[^【】\n])+)】|<u>((?:(?!<\/?u\b)[^\n])+)<\/u>/gu;
   let offset = 0;
   const hasOff = typeof baseOffset === "number" && baseOffset >= 0;
   for (const m of text.matchAll(parts)) {
     appendStyledText(node, text.slice(offset, m.index), hasOff ? baseOffset + offset : -1, diffInfo);
     if (m[1]) {
       appendStyledText(node, m[1], hasOff ? baseOffset + m.index : -1, diffInfo);
-    } else if (m[2]) {
+    } else if (m[2] !== undefined) {
       const ruby = document.createElement("ruby");
       const rt = document.createElement("rt");
       rt.textContent = m[3];
@@ -1226,12 +1254,27 @@ function inline(node, text, baseOffset = -1, diffInfo = null) {
       ruby.append(rt);
       node.append(ruby);
     } else if (m[4] !== undefined) {
+      const ruby = document.createElement("ruby");
+      const rt = document.createElement("rt");
+      rt.textContent = m[5];
+      appendStyledText(ruby, m[4], hasOff ? baseOffset + m.index + 6 : -1, diffInfo);
+      ruby.append(rt);
+      node.append(ruby);
+    } else if (m[6] !== undefined) {
+      const sup = document.createElement("sup");
+      inline(sup, m[6], hasOff ? baseOffset + m.index + 5 : -1, diffInfo);
+      node.append(sup);
+    } else if (m[7] !== undefined) {
+      const sub = document.createElement("sub");
+      inline(sub, m[7], hasOff ? baseOffset + m.index + 5 : -1, diffInfo);
+      node.append(sub);
+    } else if (m[8] !== undefined) {
       const u = document.createElement("u");
-      inline(u, m[4], hasOff ? baseOffset + m.index + 1 : -1, diffInfo);
+      inline(u, m[8], hasOff ? baseOffset + m.index + 1 : -1, diffInfo);
       node.append(u);
     } else {
       const u = document.createElement("u");
-      inline(u, m[5], hasOff ? baseOffset + m.index + 3 : -1, diffInfo);
+      inline(u, m[9], hasOff ? baseOffset + m.index + 3 : -1, diffInfo);
       node.append(u);
     }
     offset = m.index + m[0].length;
@@ -1336,11 +1379,33 @@ function stopTTS() {
   }
 }
 
+function extractSpeechText(node) {
+  if (!node) return "";
+  if (node.nodeType === 3) return node.nodeValue || "";
+  if (node.nodeType !== 1) return "";
+  const tag = (node.tagName || "").toUpperCase();
+  if (tag === "RUBY") {
+    const rt = node.querySelector ? node.querySelector("rt") : null;
+    const rtText = rt ? (rt.textContent || "").trim() : "";
+    if (rtText) return rtText;
+    let base = "";
+    for (const child of (node.childNodes || [])) {
+      if (child.nodeType === 1 && (child.tagName || "").toUpperCase() === "RT") continue;
+      base += extractSpeechText(child);
+    }
+    return base;
+  }
+  let out = "";
+  for (const child of (node.childNodes || [])) out += extractSpeechText(child);
+  return out;
+}
+
 function cleanForSpeech(raw) {
   return raw
-    .replace(/｜([^｜《》\n]+)《[^｜《》\n]+》/g, "$1")
+    .replace(/<ruby>((?:(?!<\/?(?:ruby|rt)\b)[^\n])*)<rt>((?:(?!<\/?(?:ruby|rt)\b)[^\n])*)<\/rt><\/ruby>/g, (_, base, rt) => (rt.trim() ? rt : base))
+    .replace(/｜([^｜《》\n]+)《([^｜《》\n]*)》/g, (_, base, rt) => (rt.trim() ? rt : base))
     .replace(/\\([\\｜《》【】])/g, "$1")
-    .replace(/<\/?u>/g, "")
+    .replace(/<\/?(?:u|ruby|rt|rp|sup|sub)>/gi, "")
     .replace(/[【】]/g, "")
     .replace(/^〔図版[^〕]*〕$/gm, "")
     .trim();
@@ -1360,8 +1425,8 @@ function toggleTTS() {
     if (el.dataset.speakText) return { el, text: el.dataset.speakText };
     const lbl = el.querySelector(".choice-label")?.textContent?.trim();
     const txt = lbl
-      ? `${lbl}、${cleanForSpeech(el.querySelector(".choice-body")?.textContent || "")}`
-      : cleanForSpeech(el.textContent || "");
+      ? `${lbl}、${cleanForSpeech(extractSpeechText(el.querySelector(".choice-body")))}`
+      : cleanForSpeech(extractSpeechText(el));
     return { el, text: txt };
   }).filter(item => item.text);
   if (!queue.length) return;
@@ -2856,8 +2921,8 @@ function insertMarkup(kind) {
   const sel = el.value.slice(start, end);
   let text, cur;
   if (kind === "ruby") {
-    text = `｜${sel}《》`;
-    cur = start + 1 + sel.length + (sel ? 1 : 0);
+    text = `<ruby>${sel}<rt></rt></ruby>`;
+    cur = sel ? start + 6 + sel.length + 4 : start + 6;
   } else if (kind === "underline") {
     text = `<u>${sel}</u>`;
     cur = sel ? start + text.length : start + 3;
