@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v25";
+const APP_VERSION = "v26";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -1491,6 +1491,13 @@ function setupPdfRuler() {
   ruler.addEventListener("pointercancel", end);
 }
 
+function sortAnswerRows(rows) {
+  return (rows || [])
+    .map((r, idx) => ({ r, idx }))
+    .sort((a, b) => (Number(a.r.qnum) - Number(b.r.qnum)) || (a.idx - b.idx))
+    .map(x => x.r);
+}
+
 function parseAnswersLive(text, u) {
   if (u && text === u.body && u.parsed_answers) return u.parsed_answers;
   if (!u) return null;
@@ -1539,14 +1546,15 @@ function parseAnswersLive(text, u) {
     }
   }
   if (!rows.length && u.kind !== "key" && u.source !== "key") return null;
-  const qnums = rows.map(r => r.qnum);
+  const sortedRows = sortAnswerRows(rows);
+  const qnums = sortedRows.map(r => r.qnum);
   const minQ = qnums.length ? Math.min(...qnums) : null;
   const maxQ = qnums.length ? Math.max(...qnums) : null;
   const missing = [];
   if (minQ !== null && maxQ !== null) {
     for (let q = minQ; q <= maxQ; q++) if (!seen.has(q)) missing.push(q);
   }
-  return { is_answer_sheet: true, count: rows.length, min_q: minQ, max_q: maxQ, missing, duplicates: [...dups].sort((a, b) => a - b), rows };
+  return { is_answer_sheet: true, count: sortedRows.length, min_q: minQ, max_q: maxQ, missing, duplicates: [...dups].sort((a, b) => a - b), rows: sortedRows };
 }
 
 function renderAnswerView(root, ans, rawText) {
@@ -1575,7 +1583,8 @@ function renderAnswerView(root, ans, rawText) {
   note.textContent = "採点には下の「問番号・正解」のみ使われます（解説文は除外）。🔊で番号と正解だけを読み上げます。";
   wrap.append(note);
 
-  if (ans.rows.length) {
+  const sortedRows = sortAnswerRows(ans.rows);
+  if (sortedRows.length) {
     const tbl = document.createElement("table");
     tbl.className = "ans-table";
     const thead = tbl.createTHead().insertRow();
@@ -1585,7 +1594,7 @@ function renderAnswerView(root, ans, rawText) {
       thead.append(th);
     }
     const tb = tbl.createTBody();
-    ans.rows.forEach((r, idx) => {
+    sortedRows.forEach((r, idx) => {
       const tr = tb.insertRow();
       tr.dataset.speakIdx = String(idx);
       tr.dataset.speakText = `問${r.qnum}、${r.raw}`;
