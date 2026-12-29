@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v21";
+const APP_VERSION = "v22";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -2086,6 +2086,30 @@ function summarizeUnits(units) {
   return s;
 }
 
+function summarizeBookOcr(bookObj) {
+  let questionTotal = 0;
+  let ocrDone = 0;
+  for (const u of (bookObj?.units || [])) {
+    if (u.kind !== "question") continue;
+    questionTotal++;
+    if (u.audit && u.audit.has_ocr) ocrDone++;
+  }
+  return { questionTotal, ocrDone };
+}
+
+function summarizePackOcr(pack) {
+  let questionTotal = 0;
+  let ocrDone = 0;
+  let missingBooks = 0;
+  for (const b of (pack?.books || [])) {
+    const s = summarizeBookOcr(b);
+    questionTotal += s.questionTotal;
+    ocrDone += s.ocrDone;
+    if (s.questionTotal > 0 && s.ocrDone < s.questionTotal) missingBooks++;
+  }
+  return { questionTotal, ocrDone, missingBooks };
+}
+
 function renderDrawer() {
   if (!state.pack) return;
   const totalEdits = countAllEdits();
@@ -2208,6 +2232,9 @@ function renderDrawer() {
     if (st.hold) parts.push(`保${st.hold}`);
     if (st.fix) parts.push(`修${st.fix}`);
     if (st.warnings) parts.push(`⚠${st.warnings}`);
+    const bOcr = summarizeBookOcr(b);
+    if (bOcr.questionTotal > 0 && bOcr.ocrDone === 0) parts.push("OCRなし");
+    else if (bOcr.questionTotal > 0 && bOcr.ocrDone < bOcr.questionTotal) parts.push(`OCR ${bOcr.ocrDone}/${bOcr.questionTotal}`);
     if (edCount) parts.push(`変更${edCount}`);
     sub.textContent = parts.join(" · ");
 
@@ -2258,11 +2285,19 @@ function renderDrawer() {
       grid.append(empty);
     }
   }
+  const packOcr = summarizePackOcr(state.pack);
   const metaParts = [
     `パックID: ${state.pack.pack_id}`,
     `書き出し: ${(state.pack.exported_at || "").replace("T", " ").slice(0, 19)}`,
     `冊子: ${state.pack.books.length}冊`
   ];
+  if (packOcr.questionTotal > 0) {
+    metaParts.push(
+      packOcr.missingBooks > 0
+        ? `⚠ 第二の目OCR: ${packOcr.ocrDone}/${packOcr.questionTotal}問（未同梱あり）`
+        : `第二の目OCR: ${packOcr.ocrDone}/${packOcr.questionTotal}問`
+    );
+  }
   if (packNote) metaParts.push(`メモ: ${packNote}`);
   $("pack-meta").textContent = metaParts.join(" / ");
 }
@@ -2539,7 +2574,9 @@ async function loadPackFile(file) {
     await saveMeta();
     if ($("drawer").open) $("drawer").close();
     renderCurrentUnit();
-    showToast(`パックを読み込みました（${pack.books.length}冊` + (pack.note ? `・${pack.note}` : "") + "）");
+    const loadedOcr = summarizePackOcr(pack);
+    const ocrWarnNote = loadedOcr.missingBooks > 0 ? "・⚠ 第二の目OCR未同梱あり" : "";
+    showToast(`パックを読み込みました（${pack.books.length}冊` + (pack.note ? `・${pack.note}` : "") + ocrWarnNote + "）");
   } catch (err) {
     showToast("パック読込失敗: " + err.message, true);
   }
