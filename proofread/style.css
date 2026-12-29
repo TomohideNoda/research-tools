@@ -434,6 +434,7 @@ button:disabled{opacity:.42;cursor:default}
 }
 .sheet-heading{
   display:flex;
+  align-items:center;
   gap:6px;
   margin:0 0 8px;
 }
@@ -491,6 +492,16 @@ button:disabled{opacity:.42;cursor:default}
   overflow:hidden;
   text-overflow:ellipsis;
 }
+.sheet-inspect-panel{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  margin:0 0 8px;
+}
+.sheet-inspect-panel .sheet-warning-details,
+.sheet-inspect-panel .audit-box{
+  margin:0;
+}
 .sheet-warning-details{
   margin:0 0 8px;
   padding:5px 8px 5px 24px;
@@ -501,6 +512,18 @@ button:disabled{opacity:.42;cursor:default}
   font-size:12px;
   overflow-wrap:anywhere;
 }
+.sheet-warning-toggle .pill{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+}
+.sheet-warning-toggle[aria-expanded="true"] .pill-warn{
+  background:#fde2b8;
+  border-color:#d4922a;
+}
+.pill-ok{background:#d7f3e9;color:#065f46;border:1px solid #8fd3be}
+.pill-info{background:#e3f0ff;color:#144980;border:1px solid #9dc2eb}
+.pill-muted{background:#eef3f2;color:var(--muted);border:1px solid #cdd7d9}
 .sheet-meta-bar #discard-unit-btn{
   margin-left:auto;
 }

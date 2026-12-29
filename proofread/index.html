@@ -99,17 +99,19 @@
             <button id="mode-orig-btn" type="button" role="tab" aria-selected="true" class="mode-tab">原稿</button>
             <button id="mode-prompt-btn" type="button" role="tab" aria-selected="false" class="mode-tab">🤖 LLM出題</button>
           </div>
-          <button id="sheet-warning-toggle" type="button" class="sheet-warning-toggle" aria-expanded="false" aria-controls="sheet-warning-details" hidden>
+          <button id="sheet-warning-toggle" type="button" class="sheet-warning-toggle" aria-expanded="false" aria-controls="sheet-inspect-panel" hidden>
             <span id="sheet-warning-short" class="sheet-warning-short" aria-hidden="true"></span>
             <span id="sheet-warning-count" class="sheet-warning-count pill pill-warn" aria-hidden="true"></span>
           </button>
         </div>
-        <ul id="sheet-warning-details" class="sheet-warning-details" aria-label="警告の詳細" hidden></ul>
+        <div id="sheet-inspect-panel" class="sheet-inspect-panel" aria-label="警告と第二の目の詳細" hidden>
+          <ul id="sheet-warning-details" class="sheet-warning-details" aria-label="警告の詳細" hidden></ul>
+          <div id="audit-box" class="audit-box" hidden></div>
+        </div>
         <div id="sheet-meta-bar" class="sheet-meta-bar" hidden>
           <span id="tag-pills" class="pill-row"></span>
           <button id="discard-unit-btn" type="button" class="mini-btn danger-text" title="この問のモバイルでの変更をすべて破棄して元に戻す" hidden>変更を破棄</button>
         </div>
-        <div id="audit-box" class="audit-box" hidden></div>
         <div id="preview" class="preview"></div>
         <div id="prompt-preview" class="prompt-preview" hidden></div>
 

@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v19";
+const APP_VERSION = "v20";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -333,9 +333,11 @@ function inspectUnitWarnings(unit, stripExp, expectedChoices = 4, bookObj = null
   }
   if (unit.audit && unit.audit.level === "warn" && !unit.body_edited) {
     const firstHi = (unit.audit.findings || []).find(f => f.severity === "high");
-    const shortLabel = firstHi?.code === "ocr_diff"
-      ? unit.audit.badges?.find(badge => badge.code === "ocr_diff")?.label
-      : undefined;
+    let shortLabel;
+    if (firstHi?.code === "ocr_diff") {
+      const m = /(\d+)/.exec(firstHi.label || "");
+      shortLabel = m ? `OCR ${m[1]}件` : "OCR差分";
+    }
     warnings.push({ code: "audit_warn", label: firstHi ? firstHi.label : "第二の目要確認", shortLabel });
   }
   return { warnings, media_tag };
@@ -1707,38 +1709,106 @@ function fitSheetWarnings() {
   const toggle = $("sheet-warning-toggle");
   if (toggle.hidden) return;
   const warningWidth = $("sheet-warning-short").getBoundingClientRect().width;
-  toggle.classList.toggle("is-overflowing", warningWidth > toggle.getBoundingClientRect().width);
+  const availWidth = toggle.getBoundingClientRect().width;
+  if (availWidth <= 0) return;
+  toggle.classList.toggle("is-overflowing", warningWidth > availWidth + 0.5);
 }
 
-function setSheetWarningDetails(open) {
-  $("sheet-warning-details").hidden = !open;
-  $("sheet-warning-toggle").setAttribute("aria-expanded", String(open));
+function setSheetInspectPanel(open) {
+  const panel = $("sheet-inspect-panel");
+  const toggle = $("sheet-warning-toggle");
+  const canOpen = !toggle.hidden && (!$("sheet-warning-details").hidden || !$("audit-box").hidden);
+  const nextOpen = !!(open && canOpen);
+  panel.hidden = !nextOpen;
+  toggle.setAttribute("aria-expanded", String(nextOpen));
 }
 
-function renderSheetWarnings(warnings) {
+function renderSheetInspectHeader(warnings, unitObj) {
   const toggle = $("sheet-warning-toggle");
   const badges = $("sheet-warning-short");
   const details = $("sheet-warning-details");
+  const auditBox = $("audit-box");
   badges.replaceChildren();
   details.replaceChildren();
-  toggle.hidden = !warnings.length;
-  if (!warnings.length) {
-    setSheetWarningDetails(false);
+
+  const au = unitObj?.audit;
+  const hasAuditDetail = !auditBox.hidden && !!(
+    au && (
+      au.has_ocr ||
+      (au.findings && au.findings.length > 0) ||
+      (au.ocr_diffs && au.ocr_diffs.length > 0) ||
+      unitObj.body_edited
+    )
+  );
+  if (!hasAuditDetail) {
+    auditBox.hidden = true;
+  }
+
+  // パネル内の警告リスト（audit_warn は直下の #audit-box と重複するため、#audit-box がある時は省略）
+  const detailWarnings = hasAuditDetail
+    ? warnings.filter(w => w.code !== "audit_warn")
+    : warnings;
+  for (const w of detailWarnings) {
+    const li = document.createElement("li");
+    li.textContent = w.label;
+    details.append(li);
+  }
+  details.hidden = detailWarnings.length === 0;
+
+  if (!warnings.length && !hasAuditDetail) {
+    toggle.hidden = true;
+    setSheetInspectPanel(false);
     return;
   }
-  const countLabel = `警告 ${warnings.length}件`;
-  toggle.setAttribute("aria-label", countLabel);
-  $("sheet-warning-count").textContent = `⚠ ${countLabel}`;
-  for (const warning of warnings) {
+
+  toggle.hidden = false;
+  const countEl = $("sheet-warning-count");
+  if (warnings.length) {
+    const countLabel = `警告 ${warnings.length}件`;
+    toggle.setAttribute("aria-label", `${countLabel}（タップで詳細を開閉）`);
+    countEl.className = "sheet-warning-count pill pill-warn";
+    countEl.textContent = `⚠ ${countLabel} ▾`;
+    for (const warning of warnings) {
+      const badge = document.createElement("span");
+      badge.className = "pill pill-warn";
+      badge.textContent = `⚠ ${warning.shortLabel || warning.label}`;
+      badges.append(badge);
+    }
+  } else {
+    // 警告0件かつ第二の目データあり：控えめな1ピルで詳細へアクセス可能にする
+    let text = "診断 ▾";
+    let cls = "pill pill-muted";
+    if (unitObj.body_edited) {
+      text = "診断 ▾";
+      cls = "pill pill-muted";
+    } else if (au.level === "warn") {
+      text = "⚠ 要確認 ▾";
+      cls = "pill pill-warn";
+    } else if (au.level === "ok" && au.has_ocr) {
+      const pct = typeof au.ocr_cer === "number" ? `${((1 - Math.min(1, au.ocr_cer)) * 100).toFixed(0)}%` : "一致";
+      text = `✓ 一致 ${pct}`;
+      cls = "pill pill-ok";
+    } else if (au.level === "info") {
+      text = "ℹ 診断 ▾";
+      cls = "pill pill-info";
+    } else if (au.has_ocr) {
+      text = "✓ OCR済";
+      cls = "pill pill-ok";
+    }
+    toggle.setAttribute("aria-label", "第二の目の診断詳細を開閉");
+    countEl.className = `sheet-warning-count ${cls}`;
+    countEl.textContent = text;
     const badge = document.createElement("span");
-    badge.className = "pill pill-warn";
-    badge.textContent = `⚠ ${warning.shortLabel || warning.label}`;
+    badge.className = cls;
+    badge.textContent = text;
     badges.append(badge);
-    const detail = document.createElement("li");
-    detail.textContent = warning.label;
-    details.append(detail);
   }
+
+  // 既に開いていた場合も、中身が空になったら閉じる
+  const isOpen = !$("sheet-inspect-panel").hidden;
+  setSheetInspectPanel(isOpen);
   fitSheetWarnings();
+  requestAnimationFrame(fitSheetWarnings);
 }
 
 function renderLiveMeta() {
@@ -1756,7 +1826,7 @@ function renderLiveMeta() {
 
   const isQuestion = u.kind === "question";
   const showPrompt = isQuestion && state.promptViewMode;
-  $("sheet-heading").hidden = !isQuestion;
+  $("sheet-mode-bar").hidden = !isQuestion;
   $("mode-orig-btn").setAttribute("aria-selected", String(!showPrompt));
   $("mode-prompt-btn").setAttribute("aria-selected", String(showPrompt));
 
@@ -1794,7 +1864,8 @@ function renderLiveMeta() {
     sp.textContent = tagMap[liveTag][1];
     pills.append(sp);
   }
-  renderSheetWarnings(inspected.warnings);
+  renderSheetInspectHeader(inspected.warnings, liveUnit);
+  $("sheet-heading").hidden = !isQuestion && $("sheet-warning-toggle").hidden;
   $("unit-warn").hidden = inspected.warnings.length === 0;
 
   const liveStatus = draftBody !== u.body ? "未確認" : u.status;
@@ -1839,7 +1910,7 @@ function renderTopProgressMap(bookObj, allUnits, activeId) {
 function renderCurrentUnit(resetScroll = true) {
   stopTTS();
   clearTimeout(copyRefTimer);
-  setSheetWarningDetails(false);
+  setSheetInspectPanel(false);
   const b = currentBook();
   const u = currentEffectiveUnit();
   if (!b || !u) {
@@ -2661,7 +2732,7 @@ function appendTemplate(tpl) {
 function bindEvents() {
   $("toast").onclick = () => showToast("");
   const warningToggle = $("sheet-warning-toggle");
-  warningToggle.onclick = () => setSheetWarningDetails($("sheet-warning-details").hidden);
+  warningToggle.onclick = () => setSheetInspectPanel($("sheet-inspect-panel").hidden);
   const warningResize = new ResizeObserver(fitSheetWarnings);
   warningResize.observe(warningToggle);
   warningResize.observe($("sheet-warning-short"));
@@ -2737,6 +2808,7 @@ function bindEvents() {
   $("mode-prompt-btn").onclick = () => {
     if (state.promptViewMode) return;
     state.promptViewMode = true;
+    setSheetInspectPanel(false);
     renderLiveMeta();
   };
 
