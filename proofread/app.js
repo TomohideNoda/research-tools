@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v20";
+const APP_VERSION = "v21";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -56,6 +56,7 @@ const state = {
   rulerPct: 38,
   ttsRate: 1.2,
   promptViewMode: false,
+  simulateRelabel: false,
   snippets: [],
   managingSnippets: false
 };
@@ -591,7 +592,7 @@ function systemPromptJs(region, nChoices = 4) {
   );
 }
 
-function buildPromptPreviewJs(bookObj, unitObj, draftBody, draftNote, draftStatus) {
+function buildPromptPreviewJs(bookObj, unitObj, draftBody, draftNote, draftStatus, simulateRelabel = false) {
   const cfg = bookObj?.prompt_config || {};
   const region = cfg.region || "（地域名未設定）";
   const manifestMatched = !!cfg.manifest_matched;
@@ -611,6 +612,9 @@ function buildPromptPreviewJs(bookObj, unitObj, draftBody, draftNote, draftStatu
     errors: [],
     warnings: [],
     symbol_conflict: { has_conflict: false, symbols: [], matches: [], choice_letters: "ABCD", suggested_mapping: {} },
+    simulated_relabel: false,
+    simulated_mapping: {},
+    original_conflict: null,
     n_choices: 0,
     original_labels: {},
     system_prompt: null,
@@ -656,9 +660,29 @@ function buildPromptPreviewJs(bookObj, unitObj, draftBody, draftNote, draftStatu
   choices = rl.choices;
   if (rl.error) errors.push(rl.error);
 
+  let conflict = detectSymbolConflictsJs(qText, choices, choices.length || expectedChoicesOf(bookObj) || 4);
+  let simRecords = [];
+  if (simulateRelabel && conflict.has_conflict && Object.keys(conflict.suggested_mapping).length > 0) {
+    const simMap = { ...conflict.suggested_mapping };
+    const simCfg = { relabel_item_symbols: { [qid]: { mapping: simMap, reason: "仮置換プレビュー" } } };
+    const simRl = relabelItemSymbolsJs(qText, choices, qid, simCfg);
+    if (!simRl.error) {
+      res.original_conflict = conflict;
+      res.simulated_relabel = true;
+      res.simulated_mapping = simMap;
+      qText = simRl.text;
+      choices = simRl.choices;
+      simRecords = simRl.records;
+      conflict = detectSymbolConflictsJs(qText, choices, choices.length || expectedChoicesOf(bookObj) || 4);
+    }
+  }
+
   const transforms = [];
   for (const rec of rl.records) {
     transforms.push({ kind: "relabel", label: "項目記号置換", detail: `${rec.original} → ${rec.normalized}`, reason: rec.reason || "" });
+  }
+  for (const rec of simRecords) {
+    transforms.push({ kind: "relabel_sim", label: "項目記号の仮置換（プレビューのみ）", detail: `${rec.original} → ${rec.normalized}`, reason: "" });
   }
   for (const rec of nr.records) {
     transforms.push({ kind: "choice_ref", label: "選択肢範囲の中立化", detail: `「${rec.original}」→「${rec.normalized}」` });
@@ -709,7 +733,7 @@ function buildPromptPreviewJs(bookObj, unitObj, draftBody, draftNote, draftStatu
     seenLbl.add(ch.label);
   }
 
-  res.symbol_conflict = detectSymbolConflictsJs(qText, choices, choices.length || expectedChoicesOf(bookObj) || 4);
+  res.symbol_conflict = conflict;
   res.transforms = transforms;
   res.n_choices = choices.length;
   res.warnings = warnings;
@@ -826,6 +850,39 @@ function renderMobilePromptPreview(res) {
     box.append(eb);
   }
 
+  const hasRelabelMemo = $("note").value.includes("記号置換要");
+  const makeRelabelMemoBtn = () => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mini-btn";
+    btn.textContent = hasRelabelMemo ? "✓ 記号置換要メモ済" : "＋「記号置換要」をメモ";
+    btn.disabled = hasRelabelMemo;
+    btn.onclick = () => appendTemplateSilent("記号置換要");
+    return btn;
+  };
+
+  if (res.simulated_relabel) {
+    const sb = document.createElement("div");
+    sb.className = "pp-box is-transform";
+    const pairs = Object.entries(res.simulated_mapping || {}).map(([k, v]) => `${k}→${v}`).join(" / ");
+    const t = document.createElement("div");
+    t.className = "pp-box-title";
+    t.textContent = `✨ ア/イ仮置換プレビュー中（原稿未変更）：${pairs}`;
+    const act = document.createElement("div");
+    act.className = "pp-actions";
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "mini-btn";
+    backBtn.textContent = "元の表示へ戻す";
+    backBtn.onclick = () => {
+      state.simulateRelabel = false;
+      renderLiveMeta();
+    };
+    act.append(backBtn, makeRelabelMemoBtn());
+    sb.append(t, act);
+    box.append(sb);
+  }
+
   if (res.symbol_conflict?.has_conflict) {
     const cf = res.symbol_conflict;
     const cb = document.createElement("div");
@@ -839,6 +896,21 @@ function renderMobilePromptPreview(res) {
       d.textContent = `検出例: ${cf.matches.join(" , ")}`;
       cb.append(d);
     }
+    const act = document.createElement("div");
+    act.className = "pp-actions";
+    if (cf.suggested_mapping && Object.keys(cf.suggested_mapping).length) {
+      const simBtn = document.createElement("button");
+      simBtn.type = "button";
+      simBtn.className = "mini-btn accent";
+      simBtn.textContent = "ア/イ仮置換で確認";
+      simBtn.onclick = () => {
+        state.simulateRelabel = true;
+        renderLiveMeta();
+      };
+      act.append(simBtn);
+    }
+    act.append(makeRelabelMemoBtn());
+    cb.append(act);
     box.append(cb);
   }
 
@@ -1753,7 +1825,31 @@ function renderSheetInspectHeader(warnings, unitObj) {
     li.textContent = w.label;
     details.append(li);
   }
-  details.hidden = detailWarnings.length === 0;
+  const hasSymConflictWarn = warnings.some(w => w.code === "symbol_conflict");
+  if (hasSymConflictWarn && unitObj?.kind === "question") {
+    const actLi = document.createElement("li");
+    actLi.className = "sheet-warn-actions";
+    const simBtn = document.createElement("button");
+    simBtn.type = "button";
+    simBtn.className = "mini-btn accent";
+    simBtn.textContent = "🤖 ア/イ仮置換で確認";
+    simBtn.onclick = () => {
+      state.promptViewMode = true;
+      state.simulateRelabel = true;
+      setSheetInspectPanel(false);
+      renderLiveMeta();
+    };
+    const hasMemo = $("note").value.includes("記号置換要");
+    const memoBtn = document.createElement("button");
+    memoBtn.type = "button";
+    memoBtn.className = "mini-btn";
+    memoBtn.textContent = hasMemo ? "✓ 記号置換要メモ済" : "＋「記号置換要」をメモ";
+    memoBtn.disabled = hasMemo;
+    memoBtn.onclick = () => appendTemplateSilent("記号置換要");
+    actLi.append(simBtn, memoBtn);
+    details.append(actLi);
+  }
+  details.hidden = detailWarnings.length === 0 && !(hasSymConflictWarn && unitObj?.kind === "question");
 
   if (!warnings.length && !hasAuditDetail) {
     toggle.hidden = true;
@@ -1834,7 +1930,7 @@ function renderLiveMeta() {
   if (showPrompt) {
     $("preview").hidden = true;
     $("prompt-preview").hidden = false;
-    renderMobilePromptPreview(buildPromptPreviewJs(b, liveUnit, draftBody, draftNote, liveUnit.status));
+    renderMobilePromptPreview(buildPromptPreviewJs(b, liveUnit, draftBody, draftNote, liveUnit.status, state.simulateRelabel));
   } else {
     $("preview").hidden = false;
     $("prompt-preview").hidden = true;
@@ -1910,6 +2006,7 @@ function renderTopProgressMap(bookObj, allUnits, activeId) {
 function renderCurrentUnit(resetScroll = true) {
   stopTTS();
   clearTimeout(copyRefTimer);
+  state.simulateRelabel = false;
   setSheetInspectPanel(false);
   const b = currentBook();
   const u = currentEffectiveUnit();
@@ -2729,6 +2826,15 @@ function appendTemplate(tpl) {
   $("note").focus();
 }
 
+function appendTemplateSilent(tpl) {
+  const cur = $("note").value.trim();
+  if (!cur.includes(tpl)) {
+    $("note").value = cur ? `${cur}／${tpl}` : tpl;
+    renderLiveMeta();
+    showToast(`メモに「${tpl}」を追記しました`);
+  }
+}
+
 function bindEvents() {
   $("toast").onclick = () => showToast("");
   const warningToggle = $("sheet-warning-toggle");
@@ -2803,6 +2909,7 @@ function bindEvents() {
   $("mode-orig-btn").onclick = () => {
     if (!state.promptViewMode) return;
     state.promptViewMode = false;
+    state.simulateRelabel = false;
     renderLiveMeta();
   };
   $("mode-prompt-btn").onclick = () => {

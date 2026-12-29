@@ -1105,6 +1105,8 @@ th{background:#f4f8f7}
 .pp-box.is-error{border-color:#e4a396;background:#fff3f0;color:#8c2212}
 .pp-box.is-transform{border-color:#9bc4be;background:#f0faf7;color:#0f4c45}
 .pp-box-title{font-weight:700;margin-bottom:3px}
+.pp-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.sheet-warn-actions{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px;list-style:none;margin-left:-16px}
 .pp-list{margin:3px 0 0;padding-left:16px}
 .pp-list li+li{margin-top:2px}
 .pp-user-card{border:1px solid #c9dad7;border-radius:9px;background:#fff;overflow:hidden;margin-bottom:8px}
