@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v22";
+const APP_VERSION = "v24";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -12,6 +12,7 @@ const KANA_SUGGESTIONS = "アイウエオカキクケコ";
 const QNUM_RE = /(?:問題|問|Q|q|No\.?)\s*([0-9０-９]+)/;
 const TRAILING_SCORE_RE = /[\s　]*[（(]\s*(?:各)?[0-9０-９]+点\s*[）)][\s　]*$/gm;
 const ESCAPED_MARKUP_RE = /\\([\\｜《》【】])/g;
+const UNDERLINE_OR_ESCAPE_RE = /\\([\\｜《》【】])|【((?:\\.|[^【】\n])+)】/gu;
 const BRACKET_SYMBOL_RE = /[［\[（(「『〔【]([A-JＡ-Ｊ])[］\]）)」』〕】]/g;
 const LINE_HEAD_FW_RE = /^[\s　]*([Ａ-Ｊ])(?:[\s　．.・：:）)])/gm;
 const LINE_HEAD_HW_RE = /^[\s　]*([A-J])(?:[．.・：:）)]|[\s　]+(?=\S))/gm;
@@ -363,6 +364,17 @@ function unescapeMarkupJs(text) {
   return text.replace(ESCAPED_MARKUP_RE, "$1");
 }
 
+function convertUnderlineMarkupJs(text) {
+  const converted = [];
+  const out = (text || "").replace(UNDERLINE_OR_ESCAPE_RE, (_, esc, inner) => {
+    if (esc !== undefined) return esc;
+    const clean = unescapeMarkupJs(inner);
+    converted.push(clean);
+    return `<u>${clean}</u>`;
+  });
+  return { text: out, converted };
+}
+
 function stripTrailingScoreJs(text) {
   const found = [];
   const cleaned = text.replace(TRAILING_SCORE_RE, m => {
@@ -509,9 +521,15 @@ function splitQuestionBodyJs(body, stripExp) {
     }
     if (hasImageChoices) textLines = filtered;
   }
-  const qText = unescapeMarkupJs(textLines.join("\n").trim());
-  for (const ch of choices) ch.text = unescapeMarkupJs(ch.text);
-  return { qText, choices, hasImageChoices };
+  const stemConv = convertUnderlineMarkupJs(textLines.join("\n").trim());
+  const qText = stemConv.text;
+  const convertedUnderlines = [...stemConv.converted];
+  for (const ch of choices) {
+    const chConv = convertUnderlineMarkupJs(ch.text);
+    ch.text = chConv.text;
+    if (chConv.converted.length) convertedUnderlines.push(...chConv.converted);
+  }
+  return { qText, choices, hasImageChoices, convertedUnderlines };
 }
 
 function detectSymbolConflictsJs(qText, choices, nChoices) {
@@ -650,6 +668,7 @@ function buildPromptPreviewJs(bookObj, unitObj, draftBody, draftNote, draftStatu
   let qText = sp.qText;
   let choices = sp.choices;
   const hasImageChoices = sp.hasImageChoices;
+  const convertedUnderlines = sp.convertedUnderlines || [];
 
   const sc = stripTrailingScoreJs(qText);
   qText = sc.text;
@@ -686,6 +705,13 @@ function buildPromptPreviewJs(bookObj, unitObj, draftBody, draftNote, draftStatu
   }
   for (const rec of nr.records) {
     transforms.push({ kind: "choice_ref", label: "選択肢範囲の中立化", detail: `「${rec.original}」→「${rec.normalized}」` });
+  }
+  if (convertedUnderlines.length > 0) {
+    transforms.push({
+      kind: "underline",
+      label: "下線記法を <u> タグへ変換",
+      detail: convertedUnderlines.map(s => `【${s}】→<u>${s}</u>`).join(" / "),
+    });
   }
   if (sc.stripped) {
     transforms.push({ kind: "score", label: "配点表記を自動除去", detail: sc.stripped });
@@ -999,10 +1025,11 @@ function validateBeforeSave(body, note, status, kind) {
   }
   const plain = body
     .replace(/\\[\\｜《》【】]/g, "字")
-    .replace(/｜[^｜《》【】\n]+《[^｜《》【】\n]+》/g, "字")
-    .replace(/【[^【】\n]+】/g, "字");
-  if (/[｜《》【】]/.test(plain)) {
-    throw new Error("ルビや下線の記号に過不足があります。記号自体は直前に \\ を付けます。");
+    .replace(/｜(?:(?!(?:<\/?u>))[^｜《》【】\n])+《(?:(?!(?:<\/?u>))[^｜《》【】\n])+》/g, "字")
+    .replace(/【(?:(?!(?:<\/?u>))[^【】\n])+】/g, "字")
+    .replace(/<u>(?:(?!(?:<\/?u>))[^\n])+<\/u>/g, "字");
+  if (/[｜《》【】]|<\/?[uU]>/.test(plain)) {
+    throw new Error("ルビや下線（<u>…</u> / 【…】）の記号に過不足があります。記号自体は直前に \\ を付けます。");
   }
   if (kind === "key") {
     const lines = body.split("\n");
@@ -1184,7 +1211,7 @@ function appendStyledText(node, text, baseOffset, diffInfo) {
 }
 
 function inline(node, text, baseOffset = -1, diffInfo = null) {
-  const parts = /\\([\\｜《》【】])|｜([^｜《》【】\n]+)《([^｜《》【】\n]+)》|【((?:\\.|[^【】\n])+)】/gu;
+  const parts = /\\([\\｜《》【】])|｜([^｜《》【】\n]+)《([^｜《》【】\n]+)》|【((?:\\.|[^【】\n])+)】|<u>((?:(?!<\/?u>)[^\n])+)<\/u>/gu;
   let offset = 0;
   const hasOff = typeof baseOffset === "number" && baseOffset >= 0;
   for (const m of text.matchAll(parts)) {
@@ -1198,9 +1225,13 @@ function inline(node, text, baseOffset = -1, diffInfo = null) {
       appendStyledText(ruby, m[2], hasOff ? baseOffset + m.index + 1 : -1, diffInfo);
       ruby.append(rt);
       node.append(ruby);
-    } else {
+    } else if (m[4] !== undefined) {
       const u = document.createElement("u");
       inline(u, m[4], hasOff ? baseOffset + m.index + 1 : -1, diffInfo);
+      node.append(u);
+    } else {
+      const u = document.createElement("u");
+      inline(u, m[5], hasOff ? baseOffset + m.index + 3 : -1, diffInfo);
       node.append(u);
     }
     offset = m.index + m[0].length;
@@ -1309,6 +1340,7 @@ function cleanForSpeech(raw) {
   return raw
     .replace(/｜([^｜《》\n]+)《[^｜《》\n]+》/g, "$1")
     .replace(/\\([\\｜《》【】])/g, "$1")
+    .replace(/<\/?u>/g, "")
     .replace(/[【】]/g, "")
     .replace(/^〔図版[^〕]*〕$/gm, "")
     .trim();
@@ -2827,8 +2859,8 @@ function insertMarkup(kind) {
     text = `｜${sel}《》`;
     cur = start + 1 + sel.length + (sel ? 1 : 0);
   } else if (kind === "underline") {
-    text = `【${sel}】`;
-    cur = start + 1 + sel.length;
+    text = `<u>${sel}</u>`;
+    cur = sel ? start + text.length : start + 3;
   } else if (kind === "blank") {
     const inner = sel.trim() ? sel : "\u3000";
     text = `［${inner}］`;
