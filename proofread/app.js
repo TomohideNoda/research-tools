@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v18";
+const APP_VERSION = "v19";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -327,12 +327,16 @@ function inspectUnitWarnings(unit, stripExp, expectedChoices = 4, bookObj = null
   if (media_tag !== "excluded") {
     const pv = buildPromptPreviewJs(bookObj, unit, unit.body, unit.note, unit.status);
     if (pv.symbol_conflict && pv.symbol_conflict.has_conflict) {
-      warnings.push({ code: "symbol_conflict", label: `記号衝突疑い (${pv.symbol_conflict.symbols.join("/")})` });
+      const symbols = pv.symbol_conflict.symbols.join("/");
+      warnings.push({ code: "symbol_conflict", label: `記号衝突疑い (${symbols})`, shortLabel: `記号 ${symbols}` });
     }
   }
   if (unit.audit && unit.audit.level === "warn" && !unit.body_edited) {
     const firstHi = (unit.audit.findings || []).find(f => f.severity === "high");
-    warnings.push({ code: "audit_warn", label: firstHi ? firstHi.label : "第二の目要確認" });
+    const shortLabel = firstHi?.code === "ocr_diff"
+      ? unit.audit.badges?.find(badge => badge.code === "ocr_diff")?.label
+      : undefined;
+    warnings.push({ code: "audit_warn", label: firstHi ? firstHi.label : "第二の目要確認", shortLabel });
   }
   return { warnings, media_tag };
 }
@@ -1699,6 +1703,44 @@ function updateTopBadge() {
   renderDoneBanner();
 }
 
+function fitSheetWarnings() {
+  const toggle = $("sheet-warning-toggle");
+  if (toggle.hidden) return;
+  const warningWidth = $("sheet-warning-short").getBoundingClientRect().width;
+  toggle.classList.toggle("is-overflowing", warningWidth > toggle.getBoundingClientRect().width);
+}
+
+function setSheetWarningDetails(open) {
+  $("sheet-warning-details").hidden = !open;
+  $("sheet-warning-toggle").setAttribute("aria-expanded", String(open));
+}
+
+function renderSheetWarnings(warnings) {
+  const toggle = $("sheet-warning-toggle");
+  const badges = $("sheet-warning-short");
+  const details = $("sheet-warning-details");
+  badges.replaceChildren();
+  details.replaceChildren();
+  toggle.hidden = !warnings.length;
+  if (!warnings.length) {
+    setSheetWarningDetails(false);
+    return;
+  }
+  const countLabel = `警告 ${warnings.length}件`;
+  toggle.setAttribute("aria-label", countLabel);
+  $("sheet-warning-count").textContent = `⚠ ${countLabel}`;
+  for (const warning of warnings) {
+    const badge = document.createElement("span");
+    badge.className = "pill pill-warn";
+    badge.textContent = `⚠ ${warning.shortLabel || warning.label}`;
+    badges.append(badge);
+    const detail = document.createElement("li");
+    detail.textContent = warning.label;
+    details.append(detail);
+  }
+  fitSheetWarnings();
+}
+
 function renderLiveMeta() {
   const b = currentBook();
   const u = currentEffectiveUnit();
@@ -1714,7 +1756,7 @@ function renderLiveMeta() {
 
   const isQuestion = u.kind === "question";
   const showPrompt = isQuestion && state.promptViewMode;
-  $("sheet-mode-bar").hidden = !isQuestion;
+  $("sheet-heading").hidden = !isQuestion;
   $("mode-orig-btn").setAttribute("aria-selected", String(!showPrompt));
   $("mode-prompt-btn").setAttribute("aria-selected", String(showPrompt));
 
@@ -1738,7 +1780,7 @@ function renderLiveMeta() {
     btn.setAttribute("aria-pressed", String(btn.dataset.tag === liveTag));
   });
 
-  const pills = $("warn-pills");
+  const pills = $("tag-pills");
   pills.replaceChildren();
   const tagMap = {
     "図版必須": ["pill pill-req", "図版必須"],
@@ -1752,14 +1794,7 @@ function renderLiveMeta() {
     sp.textContent = tagMap[liveTag][1];
     pills.append(sp);
   }
-  for (const w of inspected.warnings) {
-    if (w.code === "figure_unmarked" && hasMediaTag) continue;
-    if (w.code === "choice_count" && liveTag === "非設問除外") continue;
-    const sp = document.createElement("span");
-    sp.className = "pill pill-warn";
-    sp.textContent = "⚠ " + w.label;
-    pills.append(sp);
-  }
+  renderSheetWarnings(inspected.warnings);
   $("unit-warn").hidden = inspected.warnings.length === 0;
 
   const liveStatus = draftBody !== u.body ? "未確認" : u.status;
@@ -1804,6 +1839,7 @@ function renderTopProgressMap(bookObj, allUnits, activeId) {
 function renderCurrentUnit(resetScroll = true) {
   stopTTS();
   clearTimeout(copyRefTimer);
+  setSheetWarningDetails(false);
   const b = currentBook();
   const u = currentEffectiveUnit();
   if (!b || !u) {
@@ -2624,6 +2660,11 @@ function appendTemplate(tpl) {
 
 function bindEvents() {
   $("toast").onclick = () => showToast("");
+  const warningToggle = $("sheet-warning-toggle");
+  warningToggle.onclick = () => setSheetWarningDetails($("sheet-warning-details").hidden);
+  const warningResize = new ResizeObserver(fitSheetWarnings);
+  warningResize.observe(warningToggle);
+  warningResize.observe($("sheet-warning-short"));
   $("pack-input-welcome").addEventListener("change", e => {
     loadPackFile(e.target.files[0]);
     e.target.value = "";
