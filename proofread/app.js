@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v27";
+const APP_VERSION = "v28";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -43,6 +43,7 @@ const state = {
   unitId: null,
   full: false,
   scale: 100,
+  imgScrollX: {},  // { [`${bookId}:${"full"|"crop"}`]: ratio (0..1) }
   layout: "split", // "split" | "image" | "text"
   splitPct: 45,
   filter: "すべて",
@@ -65,6 +66,10 @@ let ttsActive = false;
 let ttsSeq = 0;
 let copyRefTimer = null;
 let capturedBodySelection = "";
+let imgRenderSeq = 0;
+let restoringImgScroll = false;
+let imgScrollSaveTimer = null;
+let restoreReleaseRaf = 0;
 
 // ---------------- IndexedDB ----------------
 function openDB() {
@@ -1780,16 +1785,102 @@ function renderDiff(baseBody, draftBody) {
 }
 
 // ---------------- 画像表示 ----------------
-function applyZoom(val) {
+function normalizeImgScrollXMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof k === "string" && k && Number.isFinite(v) && v >= 0 && v <= 1) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function imgScrollKey(bookId = state.bookId, full = state.full) {
+  if (!bookId) return "";
+  return `${bookId}:${full ? "full" : "crop"}`;
+}
+
+function computeSavedScrollLeft(ratio, scrollWidth, clientWidth) {
+  const maxLeft = Math.max(0, (scrollWidth || 0) - (clientWidth || 0));
+  if (maxLeft <= 0 || !Number.isFinite(ratio) || ratio <= 0) return 0;
+  return Math.min(maxLeft, Math.max(0, Math.round(ratio * scrollWidth)));
+}
+
+function computeScrollXRatio(scrollLeft, scrollWidth, clientWidth) {
+  const maxLeft = Math.max(0, (scrollWidth || 0) - (clientWidth || 0));
+  if (maxLeft <= 1 || !scrollWidth) return null;
+  return Math.min(1, Math.max(0, scrollLeft / scrollWidth));
+}
+
+function scheduleSaveMeta() {
+  if (imgScrollSaveTimer) clearTimeout(imgScrollSaveTimer);
+  imgScrollSaveTimer = setTimeout(() => {
+    imgScrollSaveTimer = null;
+    saveMeta();
+  }, 250);
+}
+
+function getSavedScrollX(key = imgScrollKey()) {
+  if (!key) return 0;
+  const v = state.imgScrollX[key];
+  return Number.isFinite(v) && v > 0 ? Math.min(1, v) : 0;
+}
+
+function setSavedScrollX(ratio, key = imgScrollKey()) {
+  if (!key) return;
+  if (!Number.isFinite(ratio) || ratio <= 0) {
+    delete state.imgScrollX[key];
+  } else {
+    state.imgScrollX[key] = Math.min(1, ratio);
+  }
+  scheduleSaveMeta();
+}
+
+function releaseRestoreGuardSoon(seq) {
+  if (restoreReleaseRaf) cancelAnimationFrame(restoreReleaseRaf);
+  restoreReleaseRaf = requestAnimationFrame(() => {
+    restoreReleaseRaf = 0;
+    if (seq === imgRenderSeq) restoringImgScroll = false;
+  });
+}
+
+function applySavedScrollX(box, seq, key, resetTop = true) {
+  if (seq !== imgRenderSeq) return false;
+  const ratio = getSavedScrollX(key);
+  const targetLeft = computeSavedScrollLeft(ratio, box.scrollWidth, box.clientWidth);
+  const targetTop = resetTop ? 0 : box.scrollTop;
+  box.scrollTo(targetLeft, targetTop);
+  return ratio <= 0 || box.scrollWidth > box.clientWidth + 1;
+}
+
+function applyZoom(val, opts = {}) {
+  const { resetScrollX = false, persist = true } = opts;
+  const box = $("pages");
+  const key = imgScrollKey();
+  if (resetScrollX && key) {
+    setSavedScrollX(0, key);
+  }
   state.scale = Math.max(60, Math.min(300, val));
   $("zoom-reset").textContent = state.scale + "%";
-  for (const img of $("pages").querySelectorAll("img")) {
+  const seq = ++imgRenderSeq;
+  restoringImgScroll = true;
+  for (const img of box.querySelectorAll("img")) {
     img.style.width = state.scale + "%";
   }
+  applySavedScrollX(box, seq, key, false);
+  requestAnimationFrame(() => {
+    if (seq !== imgRenderSeq) return;
+    applySavedScrollX(box, seq, key, false);
+    releaseRestoreGuardSoon(seq);
+  });
+  if (persist) scheduleSaveMeta();
 }
 
 function renderImages(bookObj, unitObj) {
   const box = $("pages");
+  const seq = ++imgRenderSeq;
+  restoringImgScroll = true;
   box.replaceChildren();
   const hasCrop = !!(unitObj.crop_image && bookObj.images[unitObj.crop_image]);
   const pageKeys = (unitObj.page_images || []).filter(k => !!bookObj.images[k]);
@@ -1809,9 +1900,12 @@ function renderImages(bookObj, unitObj) {
     msg.className = "pages-empty";
     msg.textContent = "この設問の紙面画像がパックに含まれていません。";
     box.append(msg);
+    box.scrollTo(0, 0);
+    releaseRestoreGuardSoon(seq);
     return;
   }
 
+  let firstImg = null;
   for (const k of keys) {
     const img = document.createElement("img");
     img.alt = `原資料 ${unitObj.page}ページ`;
@@ -1821,13 +1915,48 @@ function renderImages(bookObj, unitObj) {
     img.addEventListener("click", () => {
       const now = Date.now();
       if (now - lastTap < 320) {
-        applyZoom(state.scale > 120 ? 100 : 175);
+        if (state.scale > 120) {
+          applyZoom(100, { resetScrollX: true });
+        } else {
+          applyZoom(175);
+        }
       }
       lastTap = now;
     });
+    if (!firstImg) firstImg = img;
     box.append(img);
   }
+
+  const key = imgScrollKey(bookObj.book, state.full);
   box.scrollTo(0, 0);
+  applySavedScrollX(box, seq, key, true);
+  requestAnimationFrame(() => {
+    if (seq !== imgRenderSeq) return;
+    const applied = applySavedScrollX(box, seq, key, true);
+    if (applied && firstImg && firstImg.complete && firstImg.naturalWidth > 0) {
+      releaseRestoreGuardSoon(seq);
+    }
+  });
+  if (firstImg) {
+    const onImgReady = () => {
+      if (seq !== imgRenderSeq) return;
+      requestAnimationFrame(() => {
+        if (seq !== imgRenderSeq) return;
+        applySavedScrollX(box, seq, key, true);
+        releaseRestoreGuardSoon(seq);
+      });
+    };
+    firstImg.addEventListener("load", onImgReady, { once: true });
+    firstImg.addEventListener("error", () => releaseRestoreGuardSoon(seq), { once: true });
+    if (typeof firstImg.decode === "function") {
+      firstImg.decode().then(onImgReady, () => {});
+    } else if (firstImg.complete && firstImg.naturalWidth > 0) {
+      onImgReady();
+    }
+  }
+  setTimeout(() => {
+    if (seq === imgRenderSeq) restoringImgScroll = false;
+  }, 600);
 }
 
 // ---------------- 画面全体の更新 ----------------
@@ -2449,6 +2578,7 @@ async function saveMeta() {
       layout: state.layout,
       splitPct: state.splitPct,
       scale: state.scale,
+      imgScrollX: state.imgScrollX,
       lastExportAt: state.lastExportAt,
       lastExportMs: state.lastExportMs,
       lastExportCount: state.lastExportCount,
@@ -3045,8 +3175,40 @@ function bindEvents() {
     const order = ["split", "image", "text"];
     state.layout = order[(order.indexOf(state.layout) + 1) % order.length];
     applyLayout();
+    if (state.layout !== "text") {
+      const box = $("pages");
+      const key = imgScrollKey();
+      const seq = ++imgRenderSeq;
+      restoringImgScroll = true;
+      requestAnimationFrame(() => {
+        if (seq !== imgRenderSeq) return;
+        applySavedScrollX(box, seq, key, false);
+        releaseRestoreGuardSoon(seq);
+      });
+    }
     saveMeta();
   };
+
+  const pagesBox = $("pages");
+  const cancelImgRestore = () => {
+    if (!restoringImgScroll) return;
+    imgRenderSeq++;
+    restoringImgScroll = false;
+    if (restoreReleaseRaf) {
+      cancelAnimationFrame(restoreReleaseRaf);
+      restoreReleaseRaf = 0;
+    }
+  };
+  pagesBox.addEventListener("pointerdown", cancelImgRestore, { passive: true });
+  pagesBox.addEventListener("touchstart", cancelImgRestore, { passive: true });
+  pagesBox.addEventListener("scroll", () => {
+    if (restoringImgScroll) return;
+    const key = imgScrollKey();
+    if (!key) return;
+    const ratio = computeScrollXRatio(pagesBox.scrollLeft, pagesBox.scrollWidth, pagesBox.clientWidth);
+    if (ratio === null) return;
+    setSavedScrollX(ratio, key);
+  }, { passive: true });
 
   $("full-btn").onclick = () => {
     const b = currentBook();
@@ -3057,7 +3219,7 @@ function bindEvents() {
   };
   $("zoom-in").onclick = () => applyZoom(state.scale + 25);
   $("zoom-out").onclick = () => applyZoom(state.scale - 25);
-  $("zoom-reset").onclick = () => applyZoom(100);
+  $("zoom-reset").onclick = () => applyZoom(100, { resetScrollX: true });
   $("ruler-btn").onclick = () => {
     state.rulerMode = !state.rulerMode;
     applyVisualAids();
@@ -3235,6 +3397,7 @@ function bindEvents() {
     state.edits = {};
     state.bookId = null;
     state.unitId = null;
+    state.imgScrollX = {};
     state.lastExportAt = null;
     state.lastExportMs = 0;
     state.lastExportCount = 0;
@@ -3317,6 +3480,7 @@ async function init() {
       state.layout = meta.layout || "split";
       state.splitPct = meta.splitPct || 45;
       state.scale = meta.scale || 100;
+      state.imgScrollX = normalizeImgScrollXMap(meta.imgScrollX);
       state.lastExportAt = meta.lastExportAt || null;
       state.lastExportMs = meta.lastExportMs || 0;
       state.lastExportCount = meta.lastExportCount || 0;
