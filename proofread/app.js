@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v26";
+const APP_VERSION = "v27";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -1525,9 +1525,36 @@ function parseAnswersLive(text, u) {
     }
   } else {
     const has1Col = /問題[ 　]解答|設問[ 　]解答/.test(text);
+    const qnumTokRe = /^(?:[（(]\s*([0-9０-９]+)\s*[）)]|問\s*([0-9０-９]+))$/;
+    const ansTokRe = /^(?:10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])$/;
+    const parseQnumRow = line => {
+      const compacted = line.replace(/([（(])\s*([0-9０-９]+)\s*([）)])/g, "$1$2$3");
+      const toks = compacted.split(/\s+/).filter(Boolean);
+      if (toks.length < 2) return null;
+      const out = [];
+      for (const tok of toks) {
+        const mt = qnumTokRe.exec(tok);
+        if (!mt) return null;
+        out.push(Number((mt[1] || mt[2]).normalize("NFKC")));
+      }
+      return out;
+    };
+    let pendingQnums = null;
     for (const rawLn of text.split("\n")) {
       const ln = rawLn.trim();
       if (!ln) continue;
+      const qrow = parseQnumRow(ln);
+      if (qrow) { pendingQnums = qrow; continue; }
+      if (pendingQnums) {
+        const rawToks = ln.split(/\s+/).filter(Boolean);
+        if (rawToks.length === pendingQnums.length && rawToks.every(t => ansTokRe.test(t))) {
+          for (let i = 0; i < pendingQnums.length; i++) {
+            add(pendingQnums[i], rawToks[i], `(${pendingQnums[i]}) ${rawToks[i]}`);
+          }
+          pendingQnums = null;
+          continue;
+        }
+      }
       const norm = ln.normalize("NFKC");
       let m = /^問([0-9０-９]+)\s+(10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])(?:\s|$)/.exec(ln);
       if (m) { add(Number(m[1].normalize("NFKC")), m[2], ln); continue; }
