@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v30";
+const APP_VERSION = "v31";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -1523,7 +1523,7 @@ function sortAnswerRows(rows) {
 }
 
 function parseAnswersLive(text, u) {
-  if (u && text === u.body && u.parsed_answers) return u.parsed_answers;
+  if (u && text === u.body && u.parsed_answers && u.parsed_answers.count > 0) return u.parsed_answers;
   if (!u) return null;
   const head200 = text.slice(0, 200);
   const isCand = u.kind === "key" || u.source === "key" ||
@@ -1582,16 +1582,19 @@ function parseAnswersLive(text, u) {
       const norm = ln.normalize("NFKC");
       let m = /^問([0-9０-９]+)\s+(10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])(?:\s|$)/.exec(ln);
       if (m) { add(Number(m[1].normalize("NFKC")), m[2], ln); continue; }
-      if (/^(?:[0-9]+\s+(?:10|[1-9①-⑩ア-コA-Ja-j])\s+){1,}[0-9]+\s+(?:10|[1-9①-⑩ア-コA-Ja-j])$/.test(norm)) {
+      if (/^(?:(?:問?[0-9]+[.)]?|\([0-9]+\))\s+(?:10|[1-9①-⑩ア-コA-Ja-j])\s+){1,}(?:問?[0-9]+[.)]?|\([0-9]+\))\s+(?:10|[1-9①-⑩ア-コA-Ja-j])$/.test(norm)) {
         const toks = norm.split(/\s+/);
         const rawToks = ln.split(/\s+/);
         const srcToks = rawToks.length === toks.length ? rawToks : toks;
-        for (let i = 0; i < toks.length; i += 2) add(Number(toks[i]), srcToks[i + 1], `${srcToks[i]} ${srcToks[i + 1]}`);
+        for (let i = 0; i < toks.length; i += 2) {
+          const qm = /([0-9]+)/.exec(toks[i]);
+          if (qm) add(Number(qm[1]), srcToks[i + 1], `${srcToks[i]} ${srcToks[i + 1]}`);
+        }
         continue;
       }
       m = /^([0-9０-９]+)\s+.*?([①②③④⑤⑥⑦⑧⑨⑩])\s*$/.exec(ln);
       if (m) { add(Number(m[1].normalize("NFKC")), m[2], ln); continue; }
-      if (has1Col && (m = /^([0-9０-９]+)\s+(10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])\s*$/.exec(ln))) {
+      if (has1Col && (m = /^([0-9０-９]+)[.．)）]?\s+(10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])\s*$/.exec(ln))) {
         add(Number(m[1].normalize("NFKC")), m[2], ln);
       }
     }
