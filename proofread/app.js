@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v28";
+const APP_VERSION = "v29";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -1246,41 +1246,59 @@ function appendStyledText(node, text, baseOffset, diffInfo) {
 function inline(node, text, baseOffset = -1, diffInfo = null) {
   const parts = /\\([\\｜《》【】])|｜([^｜《》【】\n]+)《([^｜《》【】\n]+)》|<ruby>((?:(?!<\/?(?:ruby|rt)\b)[^\n])+)<rt>((?:(?!<\/?(?:ruby|rt)\b)[^\n])*)<\/rt><\/ruby>|<sup>((?:(?!<\/?sup\b)[^\n])+)<\/sup>|<sub>((?:(?!<\/?sub\b)[^\n])+)<\/sub>|【((?:\\.|[^【】\n])+)】|<u>((?:(?!<\/?u\b)[^\n])+)<\/u>/gu;
   let offset = 0;
+  let prevWasRuby = false;
+  let rubyParity = 0;
   const hasOff = typeof baseOffset === "number" && baseOffset >= 0;
   for (const m of text.matchAll(parts)) {
-    appendStyledText(node, text.slice(offset, m.index), hasOff ? baseOffset + offset : -1, diffInfo);
+    const gap = text.slice(offset, m.index);
+    if (gap) {
+      appendStyledText(node, gap, hasOff ? baseOffset + offset : -1, diffInfo);
+      prevWasRuby = false;
+      rubyParity = 0;
+    }
     if (m[1]) {
       appendStyledText(node, m[1], hasOff ? baseOffset + m.index : -1, diffInfo);
-    } else if (m[2] !== undefined) {
+      prevWasRuby = false;
+      rubyParity = 0;
+    } else if (m[2] !== undefined || m[4] !== undefined) {
+      const isLegacy = m[2] !== undefined;
+      const baseText = isLegacy ? m[2] : m[4];
+      const rtText = isLegacy ? m[3] : m[5];
+      const innerShift = isLegacy ? 1 : 6;
+      const isAdj = prevWasRuby;
+      rubyParity = isAdj ? (1 - rubyParity) : 0;
       const ruby = document.createElement("ruby");
       const rt = document.createElement("rt");
-      rt.textContent = m[3];
-      appendStyledText(ruby, m[2], hasOff ? baseOffset + m.index + 1 : -1, diffInfo);
+      ruby.className = "ruby-pair " + (rubyParity === 0 ? "ruby-a" : "ruby-b") + (isAdj ? " ruby-adj" : "");
+      rt.textContent = rtText;
+      appendStyledText(ruby, baseText, hasOff ? baseOffset + m.index + innerShift : -1, diffInfo);
       ruby.append(rt);
       node.append(ruby);
-    } else if (m[4] !== undefined) {
-      const ruby = document.createElement("ruby");
-      const rt = document.createElement("rt");
-      rt.textContent = m[5];
-      appendStyledText(ruby, m[4], hasOff ? baseOffset + m.index + 6 : -1, diffInfo);
-      ruby.append(rt);
-      node.append(ruby);
+      prevWasRuby = true;
     } else if (m[6] !== undefined) {
       const sup = document.createElement("sup");
       inline(sup, m[6], hasOff ? baseOffset + m.index + 5 : -1, diffInfo);
       node.append(sup);
+      prevWasRuby = false;
+      rubyParity = 0;
     } else if (m[7] !== undefined) {
       const sub = document.createElement("sub");
       inline(sub, m[7], hasOff ? baseOffset + m.index + 5 : -1, diffInfo);
       node.append(sub);
+      prevWasRuby = false;
+      rubyParity = 0;
     } else if (m[8] !== undefined) {
       const u = document.createElement("u");
       inline(u, m[8], hasOff ? baseOffset + m.index + 1 : -1, diffInfo);
       node.append(u);
+      prevWasRuby = false;
+      rubyParity = 0;
     } else {
       const u = document.createElement("u");
       inline(u, m[9], hasOff ? baseOffset + m.index + 3 : -1, diffInfo);
       node.append(u);
+      prevWasRuby = false;
+      rubyParity = 0;
     }
     offset = m.index + m[0].length;
   }
@@ -1463,6 +1481,7 @@ function toggleTTS() {
 
 function applyVisualAids() {
   $("hl-btn").setAttribute("aria-pressed", String(state.hlMode));
+  $("preview").classList.toggle("hl-active", state.hlMode);
   $("ruler-btn").setAttribute("aria-pressed", String(state.rulerMode));
   $("pdf-ruler").hidden = !state.rulerMode;
   $("pdf-ruler").style.top = state.rulerPct + "%";

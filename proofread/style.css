@@ -8,6 +8,17 @@
   --muted:#546b70;
   --bg:#f3f6f5;
   --split:45%;
+  --ruby-a-bg:rgba(14,116,144,.09);
+  --ruby-a-bd:rgba(14,116,144,.26);
+  --ruby-a-rt:#0e5a6d;
+  --ruby-b-bg:rgba(217,119,6,.11);
+  --ruby-b-bd:rgba(217,119,6,.30);
+  --ruby-b-rt:#92400e;
+  --ruby-a-bg-hi:rgba(14,116,144,.18);
+  --ruby-a-bd-hi:rgba(14,116,144,.58);
+  --ruby-b-bg-hi:rgba(217,119,6,.20);
+  --ruby-b-bd-hi:rgba(217,119,6,.62);
+  --ruby-adj-sep:rgba(71,85,105,.55);
 }
 html,body{
   margin:0;
@@ -587,6 +598,37 @@ button:disabled{opacity:.42;cursor:default}
   font-weight:700;
 }
 rt{font-size:55%}
+.ruby-pair{
+  border-radius:4px;
+  padding:0 2px;
+  box-decoration-break:clone;
+  -webkit-box-decoration-break:clone;
+}
+.ruby-pair.ruby-a{
+  background:var(--ruby-a-bg);
+  box-shadow:inset 0 0 0 1px var(--ruby-a-bd);
+}
+.ruby-pair.ruby-a rt{color:var(--ruby-a-rt)}
+.ruby-pair.ruby-b{
+  background:var(--ruby-b-bg);
+  box-shadow:inset 0 0 0 1px var(--ruby-b-bd);
+}
+.ruby-pair.ruby-b rt{color:var(--ruby-b-rt)}
+.ruby-pair.ruby-adj{margin-left:3px}
+.hl-active .ruby-pair.ruby-a{
+  background:var(--ruby-a-bg-hi);
+  box-shadow:inset 0 0 0 1px var(--ruby-a-bd-hi);
+}
+.hl-active .ruby-pair.ruby-b{
+  background:var(--ruby-b-bg-hi);
+  box-shadow:inset 0 0 0 1px var(--ruby-b-bd-hi);
+}
+.hl-active .ruby-pair rt{font-weight:600}
+.hl-active .ruby-pair.ruby-adj{
+  margin-left:4px;
+  padding-left:4px;
+  border-left:2px solid var(--ruby-adj-sep);
+}
 u{text-underline-offset:3px}
 sup,sub{font-size:72%;line-height:0;position:relative;vertical-align:baseline}
 sup{top:-0.4em}
