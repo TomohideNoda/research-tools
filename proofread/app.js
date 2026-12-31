@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v29";
+const APP_VERSION = "v30";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -2076,6 +2076,95 @@ function setSheetInspectPanel(open) {
   toggle.setAttribute("aria-expanded", String(nextOpen));
 }
 
+function shortAuditFindingLabel(f) {
+  if (!f) return "参考情報";
+  const code = f.code || "";
+  const raw = String(f.label || "");
+  const numMatch = raw.match(/(\d+)/);
+  if (code === "ruby_small_chars") return "ルビ候補";
+  if (code === "ocr_minor_diff") return numMatch ? `軽微OCR差 ${numMatch[1]}` : "軽微OCR差";
+  if (code === "isolated_space") return numMatch ? `全角空白 ${numMatch[1]}` : "全角空白";
+  return raw.length > 12 ? raw.slice(0, 12) + "…" : (raw || "参考情報");
+}
+
+function summarizeAuditHeader(au, bodyEdited) {
+  if (bodyEdited) {
+    return {
+      pills: [{ text: "✎ 再照合待 ▾", cls: "pill pill-muted" }],
+      compactText: "✎ 再照合待 ▾",
+      compactCls: "pill pill-muted",
+      ariaLabel: "本文編集済み・再照合待ち（タップで診断詳細を開閉）"
+    };
+  }
+  const pct = (au && typeof au.ocr_cer === "number")
+    ? `${((1 - Math.min(1, au.ocr_cer)) * 100).toFixed(0)}%`
+    : "一致";
+  if (au && au.level === "warn") {
+    const highs = (au.findings || []).filter(f => f.severity === "high");
+    const lbl = highs.length ? `⚠ ${shortAuditFindingLabel(highs[0])} ▾` : "⚠ 要確認 ▾";
+    return {
+      pills: [{ text: lbl, cls: "pill pill-warn" }],
+      compactText: lbl,
+      compactCls: "pill pill-warn",
+      ariaLabel: `${lbl}（タップで診断詳細を開閉）`
+    };
+  }
+  if (au && au.level === "info") {
+    const priority = { ocr_minor_diff: 0, isolated_space: 1, ruby_small_chars: 2 };
+    const lows = (au.findings || [])
+      .filter(f => f.severity === "low")
+      .sort((a, b) => (priority[a.code] ?? 9) - (priority[b.code] ?? 9));
+    const pills = [];
+    if (au.has_ocr) {
+      pills.push({ text: `✓ 一致 ${pct}`, cls: "pill pill-ok" });
+    }
+    const lowLabels = lows.map(shortAuditFindingLabel);
+    if (lowLabels.length) {
+      for (const lbl of lowLabels) {
+        pills.push({ text: `ℹ ${lbl}`, cls: "pill pill-info" });
+      }
+    } else {
+      pills.push({ text: "ℹ 参考情報 ▾", cls: "pill pill-info" });
+    }
+    const compactText = lowLabels.length === 1
+      ? `ℹ ${lowLabels[0]} ▾`
+      : lowLabels.length >= 2
+        ? `ℹ ${lowLabels[0]} 他${lowLabels.length - 1} ▾`
+        : "ℹ 参考情報 ▾";
+    return {
+      pills,
+      compactText,
+      compactCls: "pill pill-info",
+      ariaLabel: `${pills.map(p => p.text).join(" / ")}（タップで診断詳細を開閉）`
+    };
+  }
+  if (au && au.level === "ok" && au.has_ocr) {
+    const text = `✓ 一致 ${pct}`;
+    return {
+      pills: [{ text, cls: "pill pill-ok" }],
+      compactText: text,
+      compactCls: "pill pill-ok",
+      ariaLabel: `${text}（タップで診断詳細を開閉）`
+    };
+  }
+  if (au && au.has_ocr) {
+    return {
+      pills: [{ text: "✓ OCR済", cls: "pill pill-ok" }],
+      compactText: "✓ OCR済",
+      compactCls: "pill pill-ok",
+      ariaLabel: "第二の目OCR済み（タップで診断詳細を開閉）"
+    };
+  }
+  const hasOcrNone = !!(au && (au.badges || []).some(b => b.code === "ocr_none"));
+  const fallback = hasOcrNone ? "OCR未診断 ▾" : "診断詳細 ▾";
+  return {
+    pills: [{ text: fallback, cls: "pill pill-muted" }],
+    compactText: fallback,
+    compactCls: "pill pill-muted",
+    ariaLabel: `${fallback}（タップで診断詳細を開閉）`
+  };
+}
+
 function renderSheetInspectHeader(warnings, unitObj) {
   const toggle = $("sheet-warning-toggle");
   const badges = $("sheet-warning-short");
@@ -2152,33 +2241,17 @@ function renderSheetInspectHeader(warnings, unitObj) {
       badges.append(badge);
     }
   } else {
-    // 警告0件かつ第二の目データあり：控えめな1ピルで詳細へアクセス可能にする
-    let text = "診断 ▾";
-    let cls = "pill pill-muted";
-    if (unitObj.body_edited) {
-      text = "診断 ▾";
-      cls = "pill pill-muted";
-    } else if (au.level === "warn") {
-      text = "⚠ 要確認 ▾";
-      cls = "pill pill-warn";
-    } else if (au.level === "ok" && au.has_ocr) {
-      const pct = typeof au.ocr_cer === "number" ? `${((1 - Math.min(1, au.ocr_cer)) * 100).toFixed(0)}%` : "一致";
-      text = `✓ 一致 ${pct}`;
-      cls = "pill pill-ok";
-    } else if (au.level === "info") {
-      text = "ℹ 診断 ▾";
-      cls = "pill pill-info";
-    } else if (au.has_ocr) {
-      text = "✓ OCR済";
-      cls = "pill pill-ok";
+    // 警告0件かつ第二の目データあり：中身の種類が一目で分かるピルを表示する
+    const summary = summarizeAuditHeader(au, !!unitObj.body_edited);
+    toggle.setAttribute("aria-label", summary.ariaLabel);
+    countEl.className = `sheet-warning-count ${summary.compactCls}`;
+    countEl.textContent = summary.compactText;
+    for (const item of summary.pills) {
+      const badge = document.createElement("span");
+      badge.className = item.cls;
+      badge.textContent = item.text;
+      badges.append(badge);
     }
-    toggle.setAttribute("aria-label", "第二の目の診断詳細を開閉");
-    countEl.className = `sheet-warning-count ${cls}`;
-    countEl.textContent = text;
-    const badge = document.createElement("span");
-    badge.className = cls;
-    badge.textContent = text;
-    badges.append(badge);
   }
 
   // 既に開いていた場合も、中身が空になったら閉じる
