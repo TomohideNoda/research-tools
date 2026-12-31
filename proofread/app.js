@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v32";
+const APP_VERSION = "v33";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -20,6 +20,16 @@ const RANGE_SYMBOL_RE = /(?<![A-Za-zＡ-Ｚ])([A-JＡ-Ｊ])(?![A-Za-zＡ-Ｚ])[\
 const STANDALONE_FW_RE = /(?<![Ａ-Ｚ])([Ａ-Ｊ])(?![Ａ-Ｚ])/g;
 const MAX_CUSTOM_SNIPPETS = 24;
 const MAX_SNIPPET_LEN = 40;
+const MANUAL_ANS_START = "〔問題解答・手動入力〕";
+const MANUAL_ANS_END = "〔/問題解答・手動入力〕";
+const MANUAL_ANS_SET_KEY = "proofread:manualAnsSet";
+const PAT_SHODO_ANS_RE = /^(?:10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])$/;
+const MANUAL_SYMBOL_SETS = {
+  circled: { label: "①〜⑤", items: ["①", "②", "③", "④", "⑤"] },
+  digit:   { label: "1〜5",   items: ["1", "2", "3", "4", "5"] },
+  kana:    { label: "ア〜オ", items: ["ア", "イ", "ウ", "エ", "オ"] },
+  alpha:   { label: "A〜E",   items: ["A", "B", "C", "D", "E"] }
+};
 const BRACKET_PAIRS = [
   ["（", "）"], ["(", ")"], ["「", "」"], ["『", "』"],
   ["［", "］"], ["[", "]"], ["〔", "〕"], ["〈", "〉"],
@@ -60,7 +70,12 @@ const state = {
   promptViewMode: false,
   simulateRelabel: false,
   snippets: [],
-  managingSnippets: false
+  managingSnippets: false,
+  manualAnsOpen: false,
+  manualQnum: 1,
+  manualSymSet: "circled",
+  manualSymSetUserChosen: false,
+  manualUndoStack: []
 };
 let ttsActive = false;
 let ttsSeq = 0;
@@ -261,6 +276,7 @@ function getEffectiveUnit(bookObj, baseUnit) {
     : { ...baseUnit };
   merged.base_body = baseUnit.body;
   merged.body_edited = !!(ed && ed.body !== baseUnit.body);
+  if (merged.body_edited) merged.parsed_answers = null;
   const inspected = inspectUnitWarnings(merged, !!bookObj.strip_trailing_explanation, expectedChoicesOf(bookObj), bookObj);
   merged.warnings = inspected.warnings;
   merged.media_tag = inspected.media_tag;
@@ -1539,7 +1555,7 @@ function sortAnswerRows(rows) {
 }
 
 function parseAnswersLive(text, u) {
-  if (u && text === u.body && u.parsed_answers && u.parsed_answers.count > 0) return u.parsed_answers;
+  if (u && !u.body_edited && text === u.body && u.parsed_answers && u.parsed_answers.count > 0) return u.parsed_answers;
   if (!u) return null;
   const head200 = text.slice(0, 200);
   const isCand = u.kind === "key" || u.source === "key" ||
@@ -1627,6 +1643,291 @@ function parseAnswersLive(text, u) {
   return { is_answer_sheet: true, count: sortedRows.length, min_q: minQ, max_q: maxQ, missing, duplicates: [...dups].sort((a, b) => a - b), rows: sortedRows };
 }
 
+function isAnswerInputTarget(u, text) {
+  if (!u) return false;
+  if (u.kind === "key" || u.source === "key") return true;
+  const parsed = parseAnswersLive(text, u);
+  return !!(parsed && parsed.is_answer_sheet);
+}
+
+function detectInitialManualQnum(text, parsedAns) {
+  if (parsedAns && Array.isArray(parsedAns.rows) && parsedAns.rows.length > 0) {
+    if (Array.isArray(parsedAns.missing) && parsedAns.missing.length > 0) {
+      return Number(parsedAns.missing[0]);
+    }
+    return Math.min(999, Number(parsedAns.max_q) + 1);
+  }
+  const src = String(text || "");
+  const nums = [];
+  for (const m of src.matchAll(/(?:問\s*|第\s*)([0-9０-９]{1,3})(?:\s*問)?/g)) {
+    const n = Number(m[1].normalize("NFKC"));
+    if (n >= 1 && n <= 300) nums.push(n);
+  }
+  if (!nums.length) {
+    for (const m of src.matchAll(/(?:^|[\n\s])(?:[（(]\s*([0-9０-９]{1,3})\s*[）)]|Q\s*([0-9０-９]{1,3}))/gi)) {
+      const n = Number((m[1] || m[2]).normalize("NFKC"));
+      if (n >= 1 && n <= 300) nums.push(n);
+    }
+  }
+  return nums.length ? Math.min(...nums) : 1;
+}
+
+function detectSymbolSetFromRows(rows) {
+  if (!Array.isArray(rows) || !rows.length) return null;
+  const raw = String(rows[0].raw || "").trim();
+  if (!raw) return null;
+  if (/^[①-⑩]$/.test(raw)) return "circled";
+  if (/^(?:10|１０|[1-9１-９])$/.test(raw)) return "digit";
+  if (/^[ア-コ]$/.test(raw)) return "kana";
+  if (/^[A-Ja-jＡ-Ｊａ-ｊ]$/.test(raw)) return "alpha";
+  return null;
+}
+
+function parseManualAnswerBlock(body) {
+  const src = String(body || "");
+  const lines = src.split("\n");
+  const startIdx = lines.findIndex(l => l.trim() === MANUAL_ANS_START);
+  if (startIdx < 0) return { hasBlock: false, entries: new Map(), restBody: src };
+  const endIdx = lines.findIndex((l, i) => i > startIdx && l.trim() === MANUAL_ANS_END);
+  if (endIdx < 0) return { hasBlock: false, entries: new Map(), restBody: src };
+  const entries = new Map();
+  for (let i = startIdx + 1; i < endIdx; i++) {
+    const m = /^問([0-9０-９]+)\s+(\S.*)$/.exec(lines[i].trim());
+    if (m) {
+      const qn = Number(m[1].normalize("NFKC"));
+      if (qn >= 1 && qn <= 999) entries.set(qn, m[2].trim());
+    }
+  }
+  const before = lines.slice(0, startIdx);
+  const after = lines.slice(endIdx + 1);
+  while (before.length && !before[before.length - 1].trim()) before.pop();
+  while (after.length && !after[0].trim()) after.shift();
+  const restParts = [];
+  if (before.length) restParts.push(before.join("\n"));
+  if (after.length) restParts.push(after.join("\n"));
+  return { hasBlock: true, entries, restBody: restParts.join("\n\n") };
+}
+
+function formatManualAnswerBlock(entries) {
+  const keys = [...entries.keys()].sort((a, b) => a - b);
+  return [MANUAL_ANS_START, ...keys.map(q => `問${q} ${entries.get(q)}`), MANUAL_ANS_END].join("\n");
+}
+
+function upsertManualAnswer(body, kind, qnum, rawSymbol) {
+  const qn = Number(qnum);
+  const symbol = String(rawSymbol || "").trim();
+  const src = String(body || "");
+  if (!Number.isInteger(qn) || qn < 1 || qn > 999 || !symbol || /[\r\n]/.test(symbol)) return src;
+  if (kind === "key") {
+    const lines = src.split("\n");
+    if (lines.length < 3) return src;
+    const header = lines[0];
+    const sep = lines[1];
+    const headerCols = header.slice(1, -1).split("|");
+    const colCount = headerCols.length;
+    if (colCount < 2 || colCount % 2 !== 0) return src;
+    const dataRows = lines.slice(2).map(ln => ln.slice(1, -1).split("|").map(c => c.trim()));
+    let updated = false;
+    for (const cols of dataRows) {
+      for (let ci = 0; ci < cols.length - 1; ci += 2) {
+        const m = cols[ci].normalize("NFKC").match(/([0-9]+)/);
+        if (m && Number(m[1]) === qn) {
+          cols[ci + 1] = symbol;
+          updated = true;
+          break;
+        }
+      }
+      if (updated) break;
+    }
+    if (!updated) {
+      if (colCount >= 4 && dataRows.length > 0) {
+        const last = dataRows[dataRows.length - 1];
+        for (let ci = 0; ci < last.length - 1; ci += 2) {
+          if (!last[ci] && !last[ci + 1]) {
+            last[ci] = String(qn);
+            last[ci + 1] = symbol;
+            updated = true;
+            break;
+          }
+        }
+      }
+      if (!updated) {
+        const row = Array(colCount).fill("");
+        row[0] = String(qn);
+        row[1] = symbol;
+        dataRows.push(row);
+      }
+    }
+    const serialized = dataRows.map(r => "| " + r.join(" | ") + " |");
+    return [header, sep, ...serialized].join("\n");
+  }
+  const parsed = parseManualAnswerBlock(src);
+  const soloLineRe = new RegExp(`^問0*${qn}\\s+(?:10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])\\s*$`);
+  if (!parsed.hasBlock) {
+    const restLines = parsed.restBody.split("\n");
+    const hitIdx = restLines.findIndex(ln => soloLineRe.test(ln.trim()));
+    if (hitIdx >= 0) {
+      restLines[hitIdx] = `問${qn} ${symbol}`;
+      return restLines.join("\n");
+    }
+  }
+  parsed.entries.set(qn, symbol);
+  const block = formatManualAnswerBlock(parsed.entries);
+  return parsed.restBody ? `${block}\n\n${parsed.restBody}` : block;
+}
+
+function deleteManualAnswer(body, kind, qnum) {
+  const qn = Number(qnum);
+  const src = String(body || "");
+  if (!Number.isInteger(qn) || qn < 1 || qn > 999) return src;
+  if (kind === "key") {
+    const lines = src.split("\n");
+    if (lines.length < 3) return src;
+    const header = lines[0];
+    const sep = lines[1];
+    const colCount = header.slice(1, -1).split("|").length;
+    if (colCount < 2 || colCount % 2 !== 0) return src;
+    let dataRows = lines.slice(2).map(ln => ln.slice(1, -1).split("|").map(c => c.trim()));
+    let changed = false;
+    dataRows = dataRows.map(cols => {
+      const next = [...cols];
+      for (let ci = 0; ci < next.length - 1; ci += 2) {
+        const m = next[ci].normalize("NFKC").match(/([0-9]+)/);
+        if (m && Number(m[1]) === qn) {
+          next[ci] = "";
+          next[ci + 1] = "";
+          changed = true;
+        }
+      }
+      return next;
+    }).filter(cols => cols.some(c => c !== ""));
+    if (!changed) return src;
+    if (!dataRows.length) dataRows.push(Array(colCount).fill(""));
+    const serialized = dataRows.map(r => "| " + r.join(" | ") + " |");
+    return [header, sep, ...serialized].join("\n");
+  }
+  const parsed = parseManualAnswerBlock(src);
+  if (parsed.hasBlock && parsed.entries.has(qn)) {
+    parsed.entries.delete(qn);
+    if (parsed.entries.size > 0) {
+      const block = formatManualAnswerBlock(parsed.entries);
+      return parsed.restBody ? `${block}\n\n${parsed.restBody}` : block;
+    }
+    return parsed.restBody ? parsed.restBody : src;
+  }
+  const soloLineRe = new RegExp(`^問0*${qn}\\s+(?:10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])\\s*$`);
+  const lines = src.split("\n");
+  const idx = lines.findIndex(ln => soloLineRe.test(ln.trim()));
+  if (idx < 0) return src;
+  lines.splice(idx, 1);
+  const cleaned = lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
+  return cleaned.trim() ? cleaned : src;
+}
+
+function renderManualAnsPanel(u, draftBody, parsedAns) {
+  const wrap = $("manual-ans-wrap");
+  if (!wrap) return;
+  if (!isAnswerInputTarget(u, draftBody)) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  const toggle = $("manual-ans-toggle");
+  const bodyEl = $("manual-ans-body");
+  const statusEl = $("manual-ans-status");
+  const caretEl = $("manual-ans-caret");
+  const open = !!state.manualAnsOpen;
+  toggle.setAttribute("aria-expanded", String(open));
+  bodyEl.hidden = !open;
+  caretEl.textContent = open ? "▴" : "▾";
+
+  const count = parsedAns ? parsedAns.count : 0;
+  const suggested = count === 0;
+  toggle.classList.toggle("is-suggested", suggested);
+  statusEl.textContent = suggested ? "抽出0件・連打入力" : `抽出 ${count}件`;
+
+  const qnum = Math.max(1, Math.min(999, Number(state.manualQnum) || 1));
+  state.manualQnum = qnum;
+  const qInput = $("manual-qnum");
+  if (document.activeElement !== qInput) qInput.value = String(qnum);
+
+  const curRow = parsedAns?.rows?.find(r => Number(r.qnum) === qnum) || null;
+  const curBadge = $("manual-qnum-cur");
+  if (curRow) {
+    curBadge.hidden = false;
+    curBadge.textContent = `現在: ${curRow.raw}`;
+  } else {
+    curBadge.hidden = true;
+    curBadge.textContent = "";
+  }
+  $("manual-del-btn").disabled = !curRow;
+  $("manual-undo-btn").disabled = state.manualUndoStack.length === 0;
+
+  document.querySelectorAll("[data-sym-set]").forEach(btn => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.symSet === state.manualSymSet));
+  });
+  const pad = $("manual-sym-pad");
+  pad.replaceChildren();
+  const symSet = MANUAL_SYMBOL_SETS[state.manualSymSet] || MANUAL_SYMBOL_SETS.circled;
+  symSet.items.forEach((sym, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "manual-sym-btn" + (idx === 4 ? " is-fifth" : "") + (curRow && curRow.raw === sym ? " is-current" : "");
+    btn.textContent = sym;
+    btn.title = `問${qnum} を「${sym}」として入力`;
+    btn.setAttribute("aria-label", `問${qnum} 正解 ${sym}`);
+    btn.onclick = () => applyManualAnswer(sym);
+    pad.append(btn);
+  });
+}
+
+function applyManualAnswer(rawSymbol, fromCustom = false) {
+  const u = currentEffectiveUnit();
+  if (!u) return;
+  const sym = String(rawSymbol || "").trim();
+  if (!sym) return;
+  const qnum = Math.max(1, Math.min(999, Number($("manual-qnum").value || state.manualQnum) || 1));
+  const before = $("body").value;
+  const after = upsertManualAnswer(before, u.kind, qnum, sym);
+  if (after === before) {
+    if (fromCustom) showToast("記号を入力できませんでした", true);
+    return;
+  }
+  state.manualUndoStack.push({ body: before, qnum });
+  if (state.manualUndoStack.length > 50) state.manualUndoStack.shift();
+  $("body").value = after;
+  state.manualQnum = Math.min(999, qnum + 1);
+  if (fromCustom && !PAT_SHODO_ANS_RE.test(sym)) {
+    showToast("本文へ記録しました（択一記号外のため自動抽出対象外）");
+  }
+  renderLiveMeta();
+}
+
+function removeManualAnswerByQnum(qnum) {
+  const u = currentEffectiveUnit();
+  if (!u) return;
+  const qn = Math.max(1, Math.min(999, Number(qnum) || 1));
+  const before = $("body").value;
+  const after = deleteManualAnswer(before, u.kind, qn);
+  if (after === before) {
+    showToast("これ以上削除すると本文が空になるため中止しました", true);
+    return;
+  }
+  state.manualUndoStack.push({ body: before, qnum: qn });
+  if (state.manualUndoStack.length > 50) state.manualUndoStack.shift();
+  $("body").value = after;
+  state.manualQnum = qn;
+  renderLiveMeta();
+}
+
+function undoManualAnswer() {
+  if (!state.manualUndoStack.length) return;
+  const prev = state.manualUndoStack.pop();
+  $("body").value = prev.body;
+  state.manualQnum = prev.qnum;
+  renderLiveMeta();
+}
+
 function renderAnswerView(root, ans, rawText) {
   const wrap = document.createElement("div");
   wrap.className = "ans-view";
@@ -1650,15 +1951,16 @@ function renderAnswerView(root, ans, rawText) {
 
   const note = document.createElement("p");
   note.className = "ans-note";
-  note.textContent = "採点には下の「問番号・正解」のみ使われます（解説文は除外）。🔊で番号と正解だけを読み上げます。";
+  note.textContent = "採点には下の「問番号・正解」のみ使われます（解説文は除外）。🔊で番号と正解だけを読み上げます。行をタップすると上の手動入力で修正できます。";
   wrap.append(note);
 
   const sortedRows = sortAnswerRows(ans.rows);
   if (sortedRows.length) {
+    const showDel = !!state.manualAnsOpen;
     const tbl = document.createElement("table");
     tbl.className = "ans-table";
     const thead = tbl.createTHead().insertRow();
-    for (const h of ["問番号", "正解", "元の該当行"]) {
+    for (const h of showDel ? ["問番号", "正解", "元の該当行", ""] : ["問番号", "正解", "元の該当行"]) {
       const th = document.createElement("th");
       th.textContent = h;
       thead.append(th);
@@ -1668,7 +1970,16 @@ function renderAnswerView(root, ans, rawText) {
       const tr = tb.insertRow();
       tr.dataset.speakIdx = String(idx);
       tr.dataset.speakText = `問${r.qnum}、${r.raw}`;
-      if (r.qnum % 5 === 0) tr.className = "ans-anchor";
+      tr.dataset.qnum = String(r.qnum);
+      const clsList = [];
+      if (r.qnum % 5 === 0) clsList.push("ans-anchor");
+      if (showDel && Number(r.qnum) === Number(state.manualQnum)) clsList.push("is-editing-q");
+      if (clsList.length) tr.className = clsList.join(" ");
+      tr.onclick = () => {
+        state.manualAnsOpen = true;
+        state.manualQnum = Number(r.qnum);
+        renderLiveMeta();
+      };
       const tdQ = tr.insertCell();
       tdQ.className = "ans-q";
       tdQ.textContent = `問${r.qnum}`;
@@ -1678,6 +1989,20 @@ function renderAnswerView(root, ans, rawText) {
       const tdS = tr.insertCell();
       tdS.className = "ans-s";
       tdS.textContent = r.snippet;
+      if (showDel) {
+        const tdA = tr.insertCell();
+        tdA.className = "ans-act";
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "ans-row-del";
+        delBtn.textContent = "×";
+        delBtn.setAttribute("aria-label", `問${r.qnum}を削除`);
+        delBtn.onclick = ev => {
+          ev.stopPropagation();
+          removeManualAnswerByQnum(r.qnum);
+        };
+        tdA.append(delBtn);
+      }
     });
     wrap.append(tbl);
   }
@@ -2300,6 +2625,8 @@ function renderLiveMeta() {
   $("mode-prompt-btn").setAttribute("aria-selected", String(showPrompt));
 
   renderAuditBox(liveUnit);
+  const parsedAnsForManual = parseAnswersLive(draftBody, liveUnit);
+  renderManualAnsPanel(liveUnit, draftBody, parsedAnsForManual);
   if (showPrompt) {
     $("preview").hidden = true;
     $("prompt-preview").hidden = false;
@@ -2307,7 +2634,7 @@ function renderLiveMeta() {
   } else {
     $("preview").hidden = false;
     $("prompt-preview").hidden = true;
-    renderPreview(draftBody, u, !!b.strip_trailing_explanation);
+    renderPreview(draftBody, liveUnit, !!b.strip_trailing_explanation);
   }
   renderDiff(u.body, draftBody);
 
@@ -2420,6 +2747,15 @@ function renderCurrentUnit(resetScroll = true) {
   $("note").value = u.note;
   $("editor").hidden = true;
   $("edit-btn").textContent = "編集";
+  state.manualUndoStack = [];
+  if (isAnswerInputTarget(u, u.body)) {
+    const initAns = parseAnswersLive(u.body, u);
+    state.manualQnum = detectInitialManualQnum(u.body, initAns);
+    if (!state.manualSymSetUserChosen) {
+      const detectedSet = detectSymbolSetFromRows(initAns?.rows);
+      if (detectedSet) state.manualSymSet = detectedSet;
+    }
+  }
   closeCustomAddForm();
   if (state.managingSnippets) {
     state.managingSnippets = false;
@@ -3467,6 +3803,51 @@ function bindEvents() {
     btn.onclick = () => appendTemplate(btn.dataset.tpl);
   });
 
+  $("manual-ans-toggle").onclick = () => {
+    state.manualAnsOpen = !state.manualAnsOpen;
+    renderLiveMeta();
+  };
+  $("manual-qnum-dec").onclick = () => {
+    state.manualQnum = Math.max(1, (Number(state.manualQnum) || 1) - 1);
+    renderLiveMeta();
+  };
+  $("manual-qnum-inc").onclick = () => {
+    state.manualQnum = Math.min(999, (Number(state.manualQnum) || 1) + 1);
+    renderLiveMeta();
+  };
+  $("manual-qnum").addEventListener("change", () => {
+    const n = Number($("manual-qnum").value);
+    state.manualQnum = Number.isFinite(n) ? Math.max(1, Math.min(999, Math.round(n))) : 1;
+    renderLiveMeta();
+  });
+  $("manual-del-btn").onclick = () => removeManualAnswerByQnum(state.manualQnum);
+  $("manual-undo-btn").onclick = undoManualAnswer;
+  document.querySelectorAll("[data-sym-set]").forEach(btn => {
+    btn.onclick = () => {
+      const key = btn.dataset.symSet;
+      if (!MANUAL_SYMBOL_SETS[key]) return;
+      state.manualSymSet = key;
+      state.manualSymSetUserChosen = true;
+      try { localStorage.setItem(MANUAL_ANS_SET_KEY, key); } catch {}
+      renderLiveMeta();
+    };
+  });
+  const submitCustomSym = () => {
+    const inp = $("manual-custom-sym");
+    const sym = inp.value.trim();
+    if (!sym) { inp.focus(); return; }
+    inp.value = "";
+    applyManualAnswer(sym, true);
+  };
+  $("manual-custom-add").onclick = submitCustomSym;
+  $("manual-custom-sym").addEventListener("keydown", e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submitCustomSym();
+    }
+  });
+
   $("save-draft-btn").onclick = () => commitUnit("未確認", false);
   $("hold-btn").onclick = () => commitUnit("保留", false);
   $("fix-btn").onclick = () => commitUnit("修正要", false);
@@ -3576,6 +3957,13 @@ async function registerSW() {
 }
 
 async function init() {
+  try {
+    const savedSet = localStorage.getItem(MANUAL_ANS_SET_KEY);
+    if (savedSet && MANUAL_SYMBOL_SETS[savedSet]) {
+      state.manualSymSet = savedSet;
+      state.manualSymSetUserChosen = true;
+    }
+  } catch {}
   bindEvents();
   registerSW();
   try {

@@ -1137,6 +1137,38 @@ th{background:#f4f8f7}
 .key-raw-details summary{cursor:pointer;padding:4px 0}
 .key-raw-details pre{margin:5px 0 0;padding:7px 8px;background:#f4f7f6;border:1px solid #dbe5e4;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:11.5px;max-height:200px;overflow:auto}
 
+/* 解答の手動入力補助パネル */
+.manual-ans-wrap{margin:0 0 8px;border:1px solid #c6d8e8;border-radius:9px;background:#f7fbff;overflow:hidden}
+.manual-ans-toggle{display:flex;align-items:center;gap:6px;width:100%;padding:7px 10px;border:0;border-radius:0;background:transparent;color:#1e3a5f;font-size:13px;font-weight:700;text-align:left;cursor:pointer}
+.manual-ans-toggle.is-suggested{background:#fff8eb;color:#7c3a00}
+.manual-ans-title{white-space:nowrap}
+.manual-ans-status{font-size:11.5px;font-weight:600;color:var(--muted);white-space:nowrap}
+.manual-ans-toggle.is-suggested .manual-ans-status{color:#9a4a00}
+.manual-ans-caret{font-size:12px;color:var(--muted)}
+.manual-ans-body{display:flex;flex-direction:column;gap:7px;padding:8px 9px 9px;border-top:1px solid #d4e3f0;background:#fff}
+.manual-ans-body[hidden]{display:none}
+.manual-q-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.manual-step-btn{min-width:34px;height:36px;padding:0 8px;font-size:16px;font-weight:700}
+.manual-q-label{display:inline-flex;align-items:center;gap:3px;font-size:13px;font-weight:700;color:var(--ink)}
+.manual-q-input{width:58px;height:36px;padding:2px 6px;border:1px solid #b5c7d6;border-radius:7px;font-size:15px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums}
+.manual-q-cur{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;background:#e6f5ef;color:#065f46;border:1px solid #9fd5c2;font-size:12px;font-weight:700;white-space:nowrap}
+.manual-act-btn{height:34px;padding:0 9px;font-size:12px}
+.manual-set-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.manual-set-btn{height:32px;padding:0 4px;font-size:12px;font-weight:600;white-space:nowrap}
+.manual-set-btn[aria-pressed="true"]{background:#e0f2fe;border-color:#0284c7;color:#0c4a6e;font-weight:700}
+.manual-sym-pad{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.manual-sym-btn{height:44px;padding:0;border:1px solid #8eb8b0;border-radius:9px;background:#f0faf7;color:#064e45;font-size:19px;font-weight:700;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.manual-sym-btn:active{background:#0d7a6c;border-color:#0d7a6c;color:#fff}
+.manual-sym-btn.is-fifth{border-style:dashed;background:#f8fbfa;color:#416360}
+.manual-sym-btn.is-current{box-shadow:0 0 0 2px #0284c7 inset;background:#e0f2fe;border-color:#0284c7;color:#0c4a6e}
+.manual-custom-row{display:flex;gap:6px;align-items:center}
+.manual-custom-row input{flex:1;min-width:0;height:34px;padding:4px 9px;border:1px solid #c6d6d4;border-radius:7px;font-size:13px}
+.manual-custom-row .mini-btn{height:34px;padding:0 12px}
+.ans-table tr[data-qnum]{cursor:pointer}
+.ans-table tr.is-editing-q td{background:#e0f2fe !important;box-shadow:inset 0 1px 0 #7dd3fc,inset 0 -1px 0 #7dd3fc}
+.ans-table td.ans-act{width:34px;padding:2px;text-align:center}
+.ans-row-del{width:26px;height:26px;padding:0;border:1px solid #e4a396;border-radius:6px;background:#fff8f6;color:#9b2c1a;font-size:13px;font-weight:700;line-height:1}
+
 /* 本番 LLM 出題プロンプト確認 */
 .prompt-preview{font-family:-apple-system,"Hiragino Sans",sans-serif;font-size:13px;line-height:1.5}
 .pp-head{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:7px 9px;border-radius:9px;background:#f0f7f6;border:1px solid #bfd7d3;margin-bottom:8px}
