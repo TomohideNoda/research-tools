@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v31";
+const APP_VERSION = "v32";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -30,7 +30,7 @@ const BRACKET_PAIRS = [
 const CHOICE_RE = /^- ([^\s　]+)[　 ]+(.+)$/;
 const IMAGE_CHOICE_RE = /^[①②③④⑤⑥⑦⑧⑨⑩](?:[\s　]+[①②③④⑤⑥⑦⑧⑨⑩])+$/;
 const FIGURE_NOTE_RE = /^〔図版[^〕]*〕$/;
-const TAG_RE = /^(?:図版必須|図版不要|非設問除外|前問参照|\[media:required\]|\[media:optional\]|\[exclude\]|\[context:required\]|テキスト単独不可|テキスト単独可|設問外|前問依存)(?:[：:\s　]+)?/;
+const TAG_RE = /^(?:(?:図版必須|図版不要|非設問除外|前問参照|\[media:required\]|\[media:optional\]|\[exclude\]|\[type:written\]|\[context:required\]|テキスト単独不可|テキスト単独可|設問外|前問依存)(?:[：:\s　]+)?|(?:記述式|記述問題)(?:$|[：:\s　]+))/;
 const HIGHLIGHT_RE = /(誤っている|正しくない|適切でない|当てはまらない|該当しない|含まれない|ではない|でない|以外|除く|正しいもの|最も適切)|([0-9０-９]+(?:[\.,][0-9０-９]+)?(?:年|月|日|世紀|回|人|m|km|cm|%|％)?)|([「」『』（）()【】])|(　)/gu;
 const TTS_RATES = [1.0, 1.2, 1.4, 0.85];
 
@@ -283,6 +283,7 @@ function currentEffectiveUnit() {
 function detectNoteTag(note) {
   const s = (note || "").trim();
   if (/非設問除外|\[exclude\]|設問外/.test(s)) return "非設問除外";
+  if (/\[type:written\]|(?:^|[／/\s　])(?:記述式|記述問題)(?:$|[：:\s　／/])/.test(s)) return "記述式";
   if (/前問参照|\[context:required\]|前問依存/.test(s)) return "前問参照";
   if (/図版必須|\[media:required\]|テキスト単独不可/.test(s)) return "図版必須";
   if (/図版不要|\[media:optional\]|テキスト単独可/.test(s)) return "図版不要";
@@ -291,8 +292,8 @@ function detectNoteTag(note) {
 
 function inspectUnitWarnings(unit, stripExp, expectedChoices = 4, bookObj = null) {
   const tag = detectNoteTag(unit.note);
-  const hasMediaTag = tag === "図版必須" || tag === "図版不要" || tag === "非設問除外";
-  const media_tag = tag === "非設問除外" ? "excluded" : tag === "前問参照" ? "context_required" : tag === "図版必須" ? "required" : tag === "図版不要" ? "optional" : null;
+  const hasMediaTag = tag === "図版必須" || tag === "図版不要" || tag === "非設問除外" || tag === "記述式";
+  const media_tag = tag === "非設問除外" ? "excluded" : tag === "記述式" ? "written" : tag === "前問参照" ? "context_required" : tag === "図版必須" ? "required" : tag === "図版不要" ? "optional" : null;
   if (unit.kind !== "question") return { warnings: [], media_tag };
 
   const choices = [];
@@ -328,10 +329,10 @@ function inspectUnitWarnings(unit, stripExp, expectedChoices = 4, bookObj = null
   if (choices.some(c => c.text.includes("解説") || c.text.includes("正解") || c.text.includes("\n"))) {
     warnings.push({ code: "choice_mix", label: "選択肢混入疑い" });
   }
-  if (!hasImageChoices && choices.length !== expectedChoices && media_tag !== "excluded") {
+  if (!hasImageChoices && choices.length !== expectedChoices && media_tag !== "excluded" && media_tag !== "written") {
     warnings.push({ code: "choice_count", label: `${choices.length}択（${expectedChoices}択以外）` });
   }
-  if (media_tag !== "excluded") {
+  if (media_tag !== "excluded" && media_tag !== "written") {
     const pv = buildPromptPreviewJs(bookObj, unit, unit.body, unit.note, unit.status);
     if (pv.symbol_conflict && pv.symbol_conflict.has_conflict) {
       const symbols = pv.symbol_conflict.symbols.join("/");
@@ -665,6 +666,13 @@ function buildPromptPreviewJs(bookObj, unitObj, draftBody, draftNote, draftStatu
     res.skip_reason = cleanNote || "非設問除外";
     return res;
   }
+  const writtenIds = Array.isArray(cfg.written_unit_ids) ? cfg.written_unit_ids : [];
+  if (writtenIds.includes(unitObj.id) || /\[type:written\]|(?:^|[／/\s　])(?:記述式|記述問題)(?:$|[：:\s　／/])/.test(cleanNote)) {
+    res.status_kind = "written";
+    res.status_label = "記述式（択一評価対象外）";
+    res.skip_reason = cleanNote || "記述式";
+    return res;
+  }
 
   const { qnum } = extractQnumJs(unitObj.title || unitObj.id);
   const errors = [];
@@ -845,7 +853,7 @@ function renderMobilePromptPreview(res) {
   head.className = "pp-head";
   const stCls = res.status_kind === "evaluable"
     ? "is-ok"
-    : res.status_kind === "skipped"
+    : res.status_kind === "skipped" || res.status_kind === "written"
       ? "is-skip"
       : res.status_kind === "excluded" || res.status_kind === "not_question"
         ? "is-excl"
@@ -879,6 +887,14 @@ function renderMobilePromptPreview(res) {
     const b = document.createElement("div");
     b.className = "pp-box";
     b.textContent = `非設問除外（理由: ${res.skip_reason || "非設問除外"}）のためデータセット対象外です。`;
+    box.append(b);
+    return;
+  }
+
+  if (res.status_kind === "written") {
+    const b = document.createElement("div");
+    b.className = "pp-box";
+    b.textContent = `記述式（理由: ${res.skip_reason || "記述式"}）のため現行の択一本評価からは除外されます（原文は転記原稿に照合済みで保持）。`;
     box.append(b);
     return;
   }
@@ -2274,7 +2290,7 @@ function renderLiveMeta() {
   const liveUnit = { ...u, body: draftBody, note: draftNote, body_edited: draftBody !== (u.base_body ?? u.body) };
   const inspected = inspectUnitWarnings(liveUnit, !!b.strip_trailing_explanation, expectedChoicesOf(b), b);
   const liveTag = detectNoteTag(draftNote);
-  const hasMediaTag = liveTag === "図版必須" || liveTag === "図版不要" || liveTag === "非設問除外";
+  const hasMediaTag = liveTag === "図版必須" || liveTag === "図版不要" || liveTag === "非設問除外" || liveTag === "記述式";
   const needsFigureTag = u.kind === "question" && draftBody.includes("〔図版") && !hasMediaTag;
 
   const isQuestion = u.kind === "question";
@@ -2309,6 +2325,7 @@ function renderLiveMeta() {
     "図版必須": ["pill pill-req", "図版必須"],
     "図版不要": ["pill pill-opt", "図版不要"],
     "非設問除外": ["pill pill-excl", "非設問除外"],
+    "記述式": ["pill pill-written", "記述式"],
     "前問参照": ["pill pill-ctx", "前問参照"]
   };
   if (liveTag && tagMap[liveTag]) {

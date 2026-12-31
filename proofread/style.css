@@ -1119,6 +1119,8 @@ th{background:#f4f8f7}
 }
 .tag-btn.tag-ctx[aria-pressed="true"]{background:#ede9fe;border-color:#7c3aed;color:#4c1d95;font-weight:700}
 .pill-ctx{background:#ede9fe;color:#4c1d95;border:1px solid #c4b5fd}
+.tag-btn.tag-written[aria-pressed="true"]{background:#e0f2fe;border-color:#0284c7;color:#0c4a6e;font-weight:700}
+.pill-written{background:#e0f2fe;color:#0c4a6e;border:1px solid #7dd3fc}
 .ans-view{font-family:-apple-system,"Hiragino Sans",sans-serif;font-size:13.5px;line-height:1.45}
 .ans-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:7px 9px;border-radius:8px;background:#eef6ff;border:1px solid #b5d2f5;margin-bottom:8px}
 .ans-head strong{color:#1e3a8a;font-size:13px}
