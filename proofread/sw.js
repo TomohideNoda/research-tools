@@ -1,4 +1,4 @@
-const CACHE_NAME = "proofread-mobile-v33";
+const CACHE_NAME = "proofread-mobile-v34";
 const ASSETS = [
   "./",
   "./index.html",

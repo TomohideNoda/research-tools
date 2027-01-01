@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v33";
+const APP_VERSION = "v34";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -1563,11 +1563,28 @@ function parseAnswersLive(text, u) {
   if (!isCand) return null;
   const rows = [];
   const seen = new Set();
+  const manualQnums = new Set();
   const dups = new Set();
-  const add = (qn, raw, snippet) => {
-    if (seen.has(qn)) dups.add(qn);
+  const add = (qn, raw, snippet, fromManual = false) => {
+    const val = raw.trim();
+    const snip = snippet.slice(0, 48);
+    if (!fromManual && manualQnums.has(qn)) return;
+    if (fromManual) {
+      if (seen.has(qn) && !manualQnums.has(qn)) {
+        const idx = rows.findIndex(r => r.qnum === qn);
+        if (idx >= 0) {
+          rows[idx] = { qnum: qn, raw: val, snippet: snip };
+          manualQnums.add(qn);
+          return;
+        }
+      }
+      if (manualQnums.has(qn)) dups.add(qn);
+      manualQnums.add(qn);
+    } else if (seen.has(qn)) {
+      dups.add(qn);
+    }
     seen.add(qn);
-    rows.push({ qnum: qn, raw: raw.trim(), snippet: snippet.slice(0, 48) });
+    rows.push({ qnum: qn, raw: val, snippet: snip });
   };
   if (u.kind === "key") {
     const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
@@ -1596,16 +1613,19 @@ function parseAnswersLive(text, u) {
       return out;
     };
     let pendingQnums = null;
+    let inManual = false;
     for (const rawLn of text.split("\n")) {
       const ln = rawLn.trim();
       if (!ln) continue;
+      if (ln === MANUAL_ANS_START) { inManual = true; pendingQnums = null; continue; }
+      if (ln === MANUAL_ANS_END) { inManual = false; pendingQnums = null; continue; }
       const qrow = parseQnumRow(ln);
       if (qrow) { pendingQnums = qrow; continue; }
       if (pendingQnums) {
         const rawToks = ln.split(/\s+/).filter(Boolean);
         if (rawToks.length === pendingQnums.length && rawToks.every(t => ansTokRe.test(t))) {
           for (let i = 0; i < pendingQnums.length; i++) {
-            add(pendingQnums[i], rawToks[i], `(${pendingQnums[i]}) ${rawToks[i]}`);
+            add(pendingQnums[i], rawToks[i], `(${pendingQnums[i]}) ${rawToks[i]}`, inManual);
           }
           pendingQnums = null;
           continue;
@@ -1613,21 +1633,21 @@ function parseAnswersLive(text, u) {
       }
       const norm = ln.normalize("NFKC");
       let m = /^問([0-9０-９]+)\s+(10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])(?:\s|$)/.exec(ln);
-      if (m) { add(Number(m[1].normalize("NFKC")), m[2], ln); continue; }
-      if (/^(?:(?:問?[0-9]+[.)]?|\([0-9]+\))\s+(?:10|[1-9①-⑩ア-コA-Ja-j])\s+){1,}(?:問?[0-9]+[.)]?|\([0-9]+\))\s+(?:10|[1-9①-⑩ア-コA-Ja-j])$/.test(norm)) {
+      if (m) { add(Number(m[1].normalize("NFKC")), m[2], ln, inManual); continue; }
+      if (/^(?:(?:第[0-9]+問|問?[0-9]+[.)]?|\([0-9]+\))\s+(?:10|[1-9①-⑩ア-コA-Ja-j])\s+){1,}(?:第[0-9]+問|問?[0-9]+[.)]?|\([0-9]+\))\s+(?:10|[1-9①-⑩ア-コA-Ja-j])$/.test(norm)) {
         const toks = norm.split(/\s+/);
         const rawToks = ln.split(/\s+/);
         const srcToks = rawToks.length === toks.length ? rawToks : toks;
         for (let i = 0; i < toks.length; i += 2) {
           const qm = /([0-9]+)/.exec(toks[i]);
-          if (qm) add(Number(qm[1]), srcToks[i + 1], `${srcToks[i]} ${srcToks[i + 1]}`);
+          if (qm) add(Number(qm[1]), srcToks[i + 1], `${srcToks[i]} ${srcToks[i + 1]}`, inManual);
         }
         continue;
       }
       m = /^([0-9０-９]+)\s+.*?([①②③④⑤⑥⑦⑧⑨⑩])\s*$/.exec(ln);
-      if (m) { add(Number(m[1].normalize("NFKC")), m[2], ln); continue; }
-      if (has1Col && (m = /^([0-9０-９]+)[.．)）]?\s+(10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])\s*$/.exec(ln))) {
-        add(Number(m[1].normalize("NFKC")), m[2], ln);
+      if (m) { add(Number(m[1].normalize("NFKC")), m[2], ln, inManual); continue; }
+      if (has1Col && (m = /^(?:第([0-9０-９]+)問|([0-9０-９]+)[.．)）]?)\s+(10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])\s*$/.exec(ln))) {
+        add(Number((m[1] || m[2]).normalize("NFKC")), m[3], ln, inManual);
       }
     }
   }
@@ -1650,26 +1670,42 @@ function isAnswerInputTarget(u, text) {
   return !!(parsed && parsed.is_answer_sheet);
 }
 
-function detectInitialManualQnum(text, parsedAns) {
-  if (parsedAns && Array.isArray(parsedAns.rows) && parsedAns.rows.length > 0) {
-    if (Array.isArray(parsedAns.missing) && parsedAns.missing.length > 0) {
-      return Number(parsedAns.missing[0]);
+function collectBookAnswerQnums(bookObj, currentUnitId = null, currentDraftBody = null, currentDraftNote = null) {
+  const used = new Set();
+  if (!bookObj || !Array.isArray(bookObj.units)) return used;
+  for (const baseU of bookObj.units) {
+    let eff = getEffectiveUnit(bookObj, baseU);
+    if (currentUnitId && baseU.id === currentUnitId && currentDraftBody !== null) {
+      const edited = currentDraftBody !== (eff.base_body ?? baseU.body);
+      eff = {
+        ...eff,
+        body: currentDraftBody,
+        note: currentDraftNote !== null ? currentDraftNote : eff.note,
+        body_edited: edited,
+        parsed_answers: edited ? null : eff.parsed_answers
+      };
     }
-    return Math.min(999, Number(parsedAns.max_q) + 1);
-  }
-  const src = String(text || "");
-  const nums = [];
-  for (const m of src.matchAll(/(?:問\s*|第\s*)([0-9０-９]{1,3})(?:\s*問)?/g)) {
-    const n = Number(m[1].normalize("NFKC"));
-    if (n >= 1 && n <= 300) nums.push(n);
-  }
-  if (!nums.length) {
-    for (const m of src.matchAll(/(?:^|[\n\s])(?:[（(]\s*([0-9０-９]{1,3})\s*[）)]|Q\s*([0-9０-９]{1,3}))/gi)) {
-      const n = Number((m[1] || m[2]).normalize("NFKC"));
-      if (n >= 1 && n <= 300) nums.push(n);
+    if (detectNoteTag(eff.note) === "非設問除外") continue;
+    if (!isAnswerInputTarget(eff, eff.body)) continue;
+    const parsed = parseAnswersLive(eff.body, eff);
+    if (!parsed || !Array.isArray(parsed.rows)) continue;
+    for (const r of parsed.rows) {
+      const qn = Number(r.qnum);
+      if (Number.isInteger(qn) && qn >= 1 && qn <= 999) used.add(qn);
     }
   }
-  return nums.length ? Math.min(...nums) : 1;
+  return used;
+}
+
+function smallestMissingQnum(usedSet) {
+  let q = 1;
+  while (usedSet && usedSet.has(q) && q < 999) q += 1;
+  return q;
+}
+
+function detectInitialManualQnum(bookObj, unitObj, draftBody, draftNote) {
+  const used = collectBookAnswerQnums(bookObj, unitObj?.id ?? null, draftBody ?? null, draftNote ?? null);
+  return smallestMissingQnum(used);
 }
 
 function detectSymbolSetFromRows(rows) {
@@ -1896,7 +1932,7 @@ function applyManualAnswer(rawSymbol, fromCustom = false) {
   state.manualUndoStack.push({ body: before, qnum });
   if (state.manualUndoStack.length > 50) state.manualUndoStack.shift();
   $("body").value = after;
-  state.manualQnum = Math.min(999, qnum + 1);
+  state.manualQnum = detectInitialManualQnum(currentBook(), u, after, $("note").value);
   if (fromCustom && !PAT_SHODO_ANS_RE.test(sym)) {
     showToast("本文へ記録しました（択一記号外のため自動抽出対象外）");
   }
@@ -2750,7 +2786,7 @@ function renderCurrentUnit(resetScroll = true) {
   state.manualUndoStack = [];
   if (isAnswerInputTarget(u, u.body)) {
     const initAns = parseAnswersLive(u.body, u);
-    state.manualQnum = detectInitialManualQnum(u.body, initAns);
+    state.manualQnum = detectInitialManualQnum(b, u, u.body, u.note);
     if (!state.manualSymSetUserChosen) {
       const detectedSet = detectSymbolSetFromRows(initAns?.rows);
       if (detectedSet) state.manualSymSet = detectedSet;
@@ -3528,6 +3564,48 @@ async function removeCustomSnippet(idx) {
   showToast(`「${snippetDisplayLabel(removed)}」を削除しました`);
 }
 
+function stripRubyMarkup(text) {
+  let count = 0;
+  const out = String(text || "").replace(
+    /\\([\\｜《》【】])|<ruby>((?:(?!<\/?(?:ruby|rt)\b)[^\n])+?)<rt>(?:(?!<\/?(?:ruby|rt)\b)[^\n])*?<\/rt><\/ruby>|｜((?:\\.|[^｜《》\n])+?)《(?:\\.|[^｜《》\n])*?》/g,
+    (match, esc, htmlBase, legacyBase) => {
+      if (esc !== undefined) return match;
+      count += 1;
+      return htmlBase !== undefined ? htmlBase : legacyBase;
+    }
+  );
+  return { text: out, count };
+}
+
+function stripRubyInBody() {
+  const el = $("body");
+  if (!el) return;
+  const start = el.selectionStart ?? 0;
+  const end = el.selectionEnd ?? 0;
+  if (end > start) {
+    const sel = el.value.slice(start, end);
+    const res = stripRubyMarkup(sel);
+    if (!res.count) {
+      showToast("選択範囲に消去できるルビがありません");
+      return;
+    }
+    el.setRangeText(res.text, start, end, "select");
+    el.focus();
+    renderLiveMeta();
+    showToast(`選択範囲のルビ ${res.count} 箇所を消去しました（未保存）`);
+    return;
+  }
+  const res = stripRubyMarkup(el.value);
+  if (!res.count) {
+    showToast("消去できるルビがありません");
+    return;
+  }
+  el.value = res.text;
+  el.focus();
+  renderLiveMeta();
+  showToast(`ルビ ${res.count} 箇所を消去しました（未保存）`);
+}
+
 function insertMarkup(kind) {
   const el = $("body");
   const start = el.selectionStart ?? el.value.length;
@@ -3762,6 +3840,7 @@ function bindEvents() {
   document.querySelectorAll("[data-insert]").forEach(btn => {
     btn.onclick = () => insertMarkup(btn.dataset.insert);
   });
+  $("strip-ruby-btn").onclick = stripRubyInBody;
   $("custom-add-toggle").addEventListener("pointerdown", () => {
     capturedBodySelection = readCurrentBodySelection();
   });
