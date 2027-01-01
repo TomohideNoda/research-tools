@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v34";
+const APP_VERSION = "v35";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -23,7 +23,7 @@ const MAX_SNIPPET_LEN = 40;
 const MANUAL_ANS_START = "〔問題解答・手動入力〕";
 const MANUAL_ANS_END = "〔/問題解答・手動入力〕";
 const MANUAL_ANS_SET_KEY = "proofread:manualAnsSet";
-const PAT_SHODO_ANS_RE = /^(?:10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])$/;
+const PAT_SHODO_ANS_RE = /^(?:10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ]|-)$/;
 const MANUAL_SYMBOL_SETS = {
   circled: { label: "①〜⑤", items: ["①", "②", "③", "④", "⑤"] },
   digit:   { label: "1〜5",   items: ["1", "2", "3", "4", "5"] },
@@ -1632,8 +1632,8 @@ function parseAnswersLive(text, u) {
         }
       }
       const norm = ln.normalize("NFKC");
-      let m = /^問([0-9０-９]+)\s+(10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])(?:\s|$)/.exec(ln);
-      if (m) { add(Number(m[1].normalize("NFKC")), m[2], ln, inManual); continue; }
+      let m = /^問([0-9０-９]+)\s+(?:(10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])(?:\s|$)|(-)\s*$)/.exec(ln);
+      if (m) { add(Number(m[1].normalize("NFKC")), m[2] || m[3], ln, inManual); continue; }
       if (/^(?:(?:第[0-9]+問|問?[0-9]+[.)]?|\([0-9]+\))\s+(?:10|[1-9①-⑩ア-コA-Ja-j])\s+){1,}(?:第[0-9]+問|問?[0-9]+[.)]?|\([0-9]+\))\s+(?:10|[1-9①-⑩ア-コA-Ja-j])$/.test(norm)) {
         const toks = norm.split(/\s+/);
         const rawToks = ln.split(/\s+/);
@@ -1798,7 +1798,7 @@ function upsertManualAnswer(body, kind, qnum, rawSymbol) {
     return [header, sep, ...serialized].join("\n");
   }
   const parsed = parseManualAnswerBlock(src);
-  const soloLineRe = new RegExp(`^問0*${qn}\\s+(?:10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])\\s*$`);
+  const soloLineRe = new RegExp(`^問0*${qn}\\s+(?:10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ]|-)\\s*$`);
   if (!parsed.hasBlock) {
     const restLines = parsed.restBody.split("\n");
     const hitIdx = restLines.findIndex(ln => soloLineRe.test(ln.trim()));
@@ -1851,7 +1851,7 @@ function deleteManualAnswer(body, kind, qnum) {
     }
     return parsed.restBody ? parsed.restBody : src;
   }
-  const soloLineRe = new RegExp(`^問0*${qn}\\s+(?:10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ])\\s*$`);
+  const soloLineRe = new RegExp(`^問0*${qn}\\s+(?:10|１０|[1-9１-９①-⑩ア-コA-Ja-jＡ-Ｊａ-ｊ]|-)\\s*$`);
   const lines = src.split("\n");
   const idx = lines.findIndex(ln => soloLineRe.test(ln.trim()));
   if (idx < 0) return src;
@@ -1915,6 +1915,14 @@ function renderManualAnsPanel(u, draftBody, parsedAns) {
     btn.onclick = () => applyManualAnswer(sym);
     pad.append(btn);
   });
+  const noneBtn = document.createElement("button");
+  noneBtn.type = "button";
+  noneBtn.className = "manual-sym-btn is-none" + (curRow && curRow.raw === "-" ? " is-current" : "");
+  noneBtn.textContent = "-";
+  noneBtn.title = `問${qnum} を解答なし（-）として入力（記述式・全員加点など）`;
+  noneBtn.setAttribute("aria-label", `問${qnum} 解答なし ハイフン`);
+  noneBtn.onclick = () => applyManualAnswer("-");
+  pad.append(noneBtn);
 }
 
 function applyManualAnswer(rawSymbol, fromCustom = false) {
@@ -2005,7 +2013,7 @@ function renderAnswerView(root, ans, rawText) {
     sortedRows.forEach((r, idx) => {
       const tr = tb.insertRow();
       tr.dataset.speakIdx = String(idx);
-      tr.dataset.speakText = `問${r.qnum}、${r.raw}`;
+      tr.dataset.speakText = r.raw === "-" ? `問${r.qnum}、解答なし` : `問${r.qnum}、${r.raw}`;
       tr.dataset.qnum = String(r.qnum);
       const clsList = [];
       if (r.qnum % 5 === 0) clsList.push("ans-anchor");
