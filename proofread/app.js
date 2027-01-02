@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v36";
+const APP_VERSION = "v37";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -474,6 +474,28 @@ function choiceLabelFamilyJs(choices) {
   return fams.size === 1 ? [...fams][0] : null;
 }
 
+const MULTI_SELECT_QUANTIFIER_PAT =
+  "(?:" +
+  "(?:[2-9２-９二三四五六七八九十]|[1-9１-９][0-9０-９])(?:つ|個|問|点)(?:以上|まで|以内|ずつ|とも)?" +
+  "|(?:ふたつ|みっつ|よっつ|いつつ|むっつ|ななつ|やっつ|ここのつ)(?:以上|まで|以内|ずつ|とも)?" +
+  "|(?:[1１一]|ひと)(?:つ|個)以上" +
+  "|(?:複数|両方|双方|すべて|全て|全部|いずれも)" +
+  ")";
+const MULTI_SELECT_BEFORE_VERB_RE = new RegExp(`${MULTI_SELECT_QUANTIFIER_PAT}を?$`);
+const MULTI_SELECT_SENTENCE_RE = new RegExp(`${MULTI_SELECT_QUANTIFIER_PAT}を?選`);
+
+function stripInlineMarkupAndWsJs(text) {
+  return text
+    .replace(/<rt>[\s\S]*?<\/rt>/g, "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/[\s　]+/g, "");
+}
+
+function lastSentenceFragmentJs(text) {
+  const m = /[^。？！?!\n]*$/.exec(text);
+  return m ? m[0] : text;
+}
+
 function normalizeChoiceSymbolRefsJs(text, choices) {
   if (choices.length < 2) return { text, records: [] };
   const records = [];
@@ -508,33 +530,41 @@ function normalizeChoiceSymbolRefsJs(text, choices) {
   if (fam !== null) {
     const kindPat = fam === "numeric" ? "(?:数字|番号)" : "(?:記号|カタカナ|アルファベット|ローマ字)";
     const patJoined = new RegExp(
-      `(?<![0-9０-９一二三四五]つ)(?<!複数)(選び|選んで)[、，,\\s　]*(?:その)?(${kindPat})で(?:お?答え|解答|回答|記入)(なさい|ください|して下さい|してください|せよ)[。．]?[\\s　]*$`
+      `(選び|選んで)[、，,\\s　]*(?:その)?(${kindPat})で(?:お?答え|解答|回答|記入)(なさい|ください|して下さい|してください|せよ)[。．]?[\\s　]*$`
     );
     const mJ = patJoined.exec(cleaned);
     if (mJ) {
-      const endTok = mJ[3];
-      let replStr;
-      if (endTok === "なさい") replStr = "選びなさい。";
-      else if (endTok === "せよ") replStr = "選べ。";
-      else replStr = "選んでください。";
-      records.push({
-        original: mJ[0].trim(),
-        normalized: replStr,
-        kind: "answer_format_instruction",
-      });
-      cleaned = cleaned.slice(0, mJ.index) + replStr;
+      const prefixClean = stripInlineMarkupAndWsJs(lastSentenceFragmentJs(cleaned.slice(0, mJ.index)));
+      if (!MULTI_SELECT_BEFORE_VERB_RE.test(prefixClean)) {
+        const endTok = mJ[3];
+        let replStr;
+        if (endTok === "なさい") replStr = "選びなさい。";
+        else if (endTok === "せよ") replStr = "選べ。";
+        else replStr = "選んでください。";
+        records.push({
+          original: mJ[0].trim(),
+          normalized: replStr,
+          kind: "answer_format_instruction",
+        });
+        cleaned = cleaned.slice(0, mJ.index) + replStr;
+      }
     } else {
       const patStandalone = new RegExp(
         `(?<=[。？！?!\\n])[\\s　]*(?:答えは)?(?:その)?(${kindPat})で(?:お?答え|解答|回答|記入)(?:なさい|ください|して下さい|してください|せよ)[。．]?[\\s　]*$`
       );
       const mS = patStandalone.exec(cleaned);
       if (mS) {
-        records.push({
-          original: mS[0].trim(),
-          normalized: "",
-          kind: "answer_format_instruction",
-        });
-        cleaned = cleaned.slice(0, mS.index).trimEnd();
+        const prevSentence = stripInlineMarkupAndWsJs(
+          lastSentenceFragmentJs(cleaned.slice(0, mS.index).replace(/[。？！?!\n \t　]+$/, ""))
+        );
+        if (!MULTI_SELECT_SENTENCE_RE.test(prevSentence)) {
+          records.push({
+            original: mS[0].trim(),
+            normalized: "",
+            kind: "answer_format_instruction",
+          });
+          cleaned = cleaned.slice(0, mS.index).trimEnd();
+        }
       }
     }
   }
