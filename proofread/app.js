@@ -2,7 +2,7 @@
 
 const PACK_SCHEMA = "regional-exams-mobile-pack-v1";
 const RESULT_SCHEMA = "regional-exams-mobile-result-v1";
-const APP_VERSION = "v35";
+const APP_VERSION = "v36";
 const DB_NAME = "proofread-mobile-v1";
 const DB_VERSION = 1;
 const ALL_LETTERS = "ABCDEFGHIJ";
@@ -445,33 +445,100 @@ function choiceLabelRegexJs(label) {
   return wrapped ? `[（(][\\s　]*${corePat}[\\s　]*[）)]` : corePat;
 }
 
+function choiceLabelFamilyJs(choices) {
+  if (!Array.isArray(choices) || choices.length < 2) return null;
+  const fams = new Set();
+  for (const ch of choices) {
+    let s = (ch.label || "").trim().replace(/[.．、:：]+$/, "");
+    if (s.length >= 2 && (s.endsWith(")") || s.endsWith("）")) && !(s.startsWith("(") || s.startsWith("（"))) {
+      s = s.slice(0, -1);
+    }
+    if (s.length >= 3 && (s.startsWith("(") || s.startsWith("（")) && (s.endsWith(")") || s.endsWith("）"))) {
+      s = s.slice(1, -1).trim();
+    }
+    if (!s) return null;
+    const sNorm = s.normalize("NFKC");
+    if (Array.from(s).every(c => CIRCLED_NUMS.includes(c)) || /^[0-9]+$/.test(sNorm)) {
+      fams.add("numeric");
+    } else if (
+      sNorm.length === 1 &&
+      (KANA_SUGGESTIONS.includes(sNorm) ||
+        ALL_LETTERS.includes(sNorm.toUpperCase()) ||
+        "いろはにほへとちりぬイロハニホヘトチリヌ".includes(sNorm))
+    ) {
+      fams.add("symbol");
+    } else {
+      return null;
+    }
+  }
+  return fams.size === 1 ? [...fams][0] : null;
+}
+
 function normalizeChoiceSymbolRefsJs(text, choices) {
   if (choices.length < 2) return { text, records: [] };
+  const records = [];
+  let cleaned = text;
   const firstPat = choiceLabelRegexJs(choices[0].label);
   const lastPat = choiceLabelRegexJs(choices[choices.length - 1].label);
-  if (!firstPat || !lastPat || firstPat === lastPat) return { text, records: [] };
-  const pat = new RegExp(
-    "(次[\\s　]*の|下[\\s　]*の|以[\\s　]*下[\\s　]*の|選[\\s　]*択[\\s　]*肢(?:[\\s　]*の)?)" +
-    "[\\s　]*" + firstPat + "[\\s　]*[〜～\\-－ー・][\\s　]*" + lastPat +
-    "([\\s　]*の[\\s　]*う[\\s　]*ち[\\s　]*か[\\s　]*ら|[\\s　]*の[\\s　]*中[\\s　]*か[\\s　]*ら|[\\s　]*か[\\s　]*ら|[\\s　]*の[\\s　]*う[\\s　]*ち|[\\s　]*の[\\s　]*中)",
-    "g"
-  );
-  const records = [];
-  const cleaned = text.replace(pat, (full, prefix, suffix) => {
-    const prefixRaw = prefix.replace(/[\s　]+/g, "");
-    const prefixHead = prefixRaw.endsWith("の") ? prefixRaw.slice(0, -1) : prefixRaw;
-    const suffixRaw = suffix.replace(/[\s　]+/g, "");
-    let normalized;
-    if (suffixRaw === "のうちから" || suffixRaw === "の中から" || suffixRaw === "から") {
-      normalized = `${prefixHead}の中から`;
-    } else if (suffixRaw === "のうち") {
-      normalized = `${prefixHead}のうち`;
+  if (firstPat && lastPat && firstPat !== lastPat) {
+    const pat = new RegExp(
+      "(次[\\s　]*の|下[\\s　]*の|以[\\s　]*下[\\s　]*の|選[\\s　]*択[\\s　]*肢(?:[\\s　]*の)?)" +
+      "[\\s　]*" + firstPat + "[\\s　]*[〜～\\-－ー・][\\s　]*" + lastPat +
+      "([\\s　]*の[\\s　]*う[\\s　]*ち[\\s　]*か[\\s　]*ら|[\\s　]*の[\\s　]*中[\\s　]*か[\\s　]*ら|[\\s　]*か[\\s　]*ら|[\\s　]*の[\\s　]*う[\\s　]*ち|[\\s　]*の[\\s　]*中)",
+      "g"
+    );
+    cleaned = cleaned.replace(pat, (full, prefix, suffix) => {
+      const prefixRaw = prefix.replace(/[\s　]+/g, "");
+      const prefixHead = prefixRaw.endsWith("の") ? prefixRaw.slice(0, -1) : prefixRaw;
+      const suffixRaw = suffix.replace(/[\s　]+/g, "");
+      let normalized;
+      if (suffixRaw === "のうちから" || suffixRaw === "の中から" || suffixRaw === "から") {
+        normalized = `${prefixHead}の中から`;
+      } else if (suffixRaw === "のうち") {
+        normalized = `${prefixHead}のうち`;
+      } else {
+        normalized = `${prefixHead}の中`;
+      }
+      records.push({ original: full, normalized });
+      return normalized;
+    });
+  }
+
+  const fam = choiceLabelFamilyJs(choices);
+  if (fam !== null) {
+    const kindPat = fam === "numeric" ? "(?:数字|番号)" : "(?:記号|カタカナ|アルファベット|ローマ字)";
+    const patJoined = new RegExp(
+      `(?<![0-9０-９一二三四五]つ)(?<!複数)(選び|選んで)[、，,\\s　]*(?:その)?(${kindPat})で(?:お?答え|解答|回答|記入)(なさい|ください|して下さい|してください|せよ)[。．]?[\\s　]*$`
+    );
+    const mJ = patJoined.exec(cleaned);
+    if (mJ) {
+      const endTok = mJ[3];
+      let replStr;
+      if (endTok === "なさい") replStr = "選びなさい。";
+      else if (endTok === "せよ") replStr = "選べ。";
+      else replStr = "選んでください。";
+      records.push({
+        original: mJ[0].trim(),
+        normalized: replStr,
+        kind: "answer_format_instruction",
+      });
+      cleaned = cleaned.slice(0, mJ.index) + replStr;
     } else {
-      normalized = `${prefixHead}の中`;
+      const patStandalone = new RegExp(
+        `(?<=[。？！?!\\n])[\\s　]*(?:答えは)?(?:その)?(${kindPat})で(?:お?答え|解答|回答|記入)(?:なさい|ください|して下さい|してください|せよ)[。．]?[\\s　]*$`
+      );
+      const mS = patStandalone.exec(cleaned);
+      if (mS) {
+        records.push({
+          original: mS[0].trim(),
+          normalized: "",
+          kind: "answer_format_instruction",
+        });
+        cleaned = cleaned.slice(0, mS.index).trimEnd();
+      }
     }
-    records.push({ original: full, normalized });
-    return normalized;
-  });
+  }
+
   return { text: cleaned, records };
 }
 
@@ -745,7 +812,11 @@ function buildPromptPreviewJs(bookObj, unitObj, draftBody, draftNote, draftStatu
     transforms.push({ kind: "relabel_sim", label: "項目記号の仮置換（プレビューのみ）", detail: `${rec.original} → ${rec.normalized}`, reason: "" });
   }
   for (const rec of nr.records) {
-    transforms.push({ kind: "choice_ref", label: "選択肢範囲の中立化", detail: `「${rec.original}」→「${rec.normalized}」` });
+    transforms.push({
+      kind: "choice_ref",
+      label: rec.kind === "answer_format_instruction" ? "解答形式指定の中立化" : "選択肢範囲の中立化",
+      detail: rec.normalized ? `「${rec.original}」→「${rec.normalized}」` : `「${rec.original}」を除去`,
+    });
   }
   if (convertedUnderlines.length > 0) {
     transforms.push({
@@ -3651,10 +3722,29 @@ function toggleTag(tag) {
   renderLiveMeta();
 }
 
+function mergeNoteTemplate(cur, tpl) {
+  const c = (cur || "").trim();
+  const t = (tpl || "").trim();
+  if (!t) return c;
+  if (TAG_RE.test(t)) {
+    const tplTag = detectNoteTag(t);
+    const tplBody = t.replace(TAG_RE, "").trim();
+    if (tplTag) {
+      const rest = c.replace(TAG_RE, "").trim();
+      if (tplBody && rest.includes(tplBody)) return `${tplTag}：${rest}`;
+      if (!tplBody) return rest ? `${tplTag}：${rest}` : tplTag;
+      return rest ? `${tplTag}：${tplBody}／${rest}` : `${tplTag}：${tplBody}`;
+    }
+  }
+  if (c.includes(t)) return c;
+  return c ? `${c}／${t}` : t;
+}
+
 function appendTemplate(tpl) {
   const cur = $("note").value.trim();
-  if (!cur.includes(tpl)) {
-    $("note").value = cur ? `${cur}／${tpl}` : tpl;
+  const next = mergeNoteTemplate(cur, tpl);
+  if (next !== cur) {
+    $("note").value = next;
     renderLiveMeta();
   }
   $("note").focus();
